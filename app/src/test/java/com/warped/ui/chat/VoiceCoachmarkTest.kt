@@ -223,7 +223,7 @@ class VoiceCoachmarkTest {
     }
 
     @Test
-    fun `persist failure degrades to re-show, never a crash`() = runTest {
+    fun `persist failure hides for now and re-shows next launch, never a crash`() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val audioFile = File(tempDir, "audio.litertlm").apply { writeText("fake") }
         val audioPath = audioFile.absolutePath
@@ -241,7 +241,13 @@ class VoiceCoachmarkTest {
         coVerify(timeout = 3_000) { voicePrefs.markVoiceCoachmarkSeen() }
         advanceUntilIdle()
 
-        // Failed persist only re-shows once — no crash, still visible.
-        assertThat(vm.showVoiceCoachmark.value).isTrue()
+        // No crash; the user's dismiss is honoured for this session...
+        assertThat(vm.showVoiceCoachmark.value).isFalse()
+        assertThat(seenFlow.value).isFalse()
+
+        // ...and since nothing was persisted it re-shows once on the next launch.
+        val next = buildViewModel(audioPath)
+        advanceUntilIdle()
+        assertThat(next.showVoiceCoachmark.value).isTrue()
     }
 }

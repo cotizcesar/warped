@@ -173,11 +173,15 @@ class ChatViewModel @Inject constructor(
      * The screen anchors the tooltip only where the button renders, so no
      * speech-availability term is needed here.
      */
+    /** Dismissed in this session: hides at once, before the IO persist round-trips. */
+    private val voiceCoachmarkDismissed = MutableStateFlow(false)
+
     val showVoiceCoachmark: StateFlow<Boolean> =
         combine(
             voicePreferences?.voiceCoachmarkSeen ?: flowOf(true),
             voiceSendGate,
-        ) { seen, gate -> !seen && gate == GateState.Allowed }
+            voiceCoachmarkDismissed,
+        ) { seen, gate, dismissed -> !seen && !dismissed && gate == GateState.Allowed }
             .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     /**
@@ -186,6 +190,7 @@ class ChatViewModel @Inject constructor(
      * failed persist only re-shows once, never a crash.
      */
     fun dismissVoiceCoachmark() {
+        voiceCoachmarkDismissed.value = true
         val prefs = voicePreferences ?: return
         viewModelScope.launch(Dispatchers.IO + coroutineExceptionHandler) {
             try {
