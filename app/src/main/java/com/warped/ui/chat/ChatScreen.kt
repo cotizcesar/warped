@@ -30,6 +30,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.automirrored.filled.Notes
@@ -516,6 +517,19 @@ fun ChatScreen(
         }
     }
 
+    val handsFree by viewModel.handsFree.collectAsStateWithLifecycle()
+    val onHandsFreeClick = {
+        if (handsFree || ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            viewModel.toggleHandsFree()
+        } else {
+            // Same permission path as dictation; the user taps again once granted.
+            pendingVoiceRequestName = PendingVoiceRequest.DICTATION.name
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
     // Phase 69 Plan 01 (VMSG-04/08): gate-driven voice explainer. Gated
     // taps never dead-end: text-only links to the model catalog, remote
     // links to the Help voice section (Plan 03 wiring below).
@@ -896,6 +910,28 @@ fun ChatScreen(
                             style = MaterialTheme.typography.labelMedium,
                             color = WarpedTheme.extendedColors.warning,
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp)
+                        )
+                    }
+                    if (speechAvailable && (connection.selectedLocalModelId != null || connection.selectedRemoteModelId != null)) {
+                        androidx.compose.material3.FilterChip(
+                            selected = handsFree,
+                            onClick = onHandsFreeClick,
+                            label = {
+                                Text(
+                                    stringResource(
+                                        if (handsFree && isListening) R.string.hands_free_listening
+                                        else R.string.hands_free
+                                    )
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Filled.RecordVoiceOver,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            modifier = Modifier.padding(horizontal = 16.dp)
                         )
                     }
                     if (connection.selectedLocalModelId != null) {

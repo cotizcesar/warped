@@ -307,4 +307,39 @@ class VoiceDictationTest {
         vm.onDictationFinal("hello")
         assertThat(vm.inputState.value.inputText).isEqualTo("hello")
     }
+
+    @Test
+    fun `hands-free sends the finished utterance automatically`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val modelFile = File(tempDir, "tiny.litertlm").apply { writeText("fake") }
+        val vm = buildViewModel(idleHelper(), modelFile.absolutePath)
+        vm.dictationManagerOverride = fakeManager()
+        runCurrent()
+
+        vm.toggleHandsFree()
+        assertThat(vm.handsFree.value).isTrue()
+        assertThat(vm.isListening.value).isTrue()
+
+        vm.onDictationFinal("hola mundo")
+        runCurrent()
+
+        // Sent: the composer is cleared by the send path and a user turn exists.
+        assertThat(vm.inputState.value.inputText).isEmpty()
+        assertThat(vm.transcriptState.value.messages.any { it.content == "hola mundo" }).isTrue()
+
+        vm.toggleHandsFree()
+        assertThat(vm.handsFree.value).isFalse()
+        assertThat(vm.isListening.value).isFalse()
+    }
+
+    @Test
+    fun `plain dictation never auto-sends`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val vm = listeningViewModel()
+        runCurrent()
+        vm.onDictationFinal("solo texto")
+        runCurrent()
+        assertThat(vm.inputState.value.inputText).isEqualTo("solo texto")
+        assertThat(vm.transcriptState.value.messages).isEmpty()
+    }
 }

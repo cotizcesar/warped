@@ -555,6 +555,8 @@
     <string name="endpoint_hint_opencode">Los modelos gratuitos de OpenCode solo funcionan en la app de OpenCode. Aquí usa un modelo de pago u OpenCode Go.</string>
     <string name="endpoint_hint_nvidia">Crea la clave en build.nvidia.com. Empieza por nvapi-.</string>
     <string name="endpoint_hint_gemini">Usa la API compatible con OpenAI de Gemini con una clave de Google AI Studio.</string>
+    <string name="hands_free">Manos libres</string>
+    <string name="hands_free_listening">Escuchando…</string>
     <string name="settings_section_display">Pantalla</string>
     <string name="settings_code_theme">Tema de código</string>
     <string name="settings_code_theme_desc">Esquema de colores para los bloques de código en el chat</string>

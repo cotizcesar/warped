@@ -336,6 +336,34 @@ class ChatViewModel @Inject constructor(
     }
 
     init {
+        // Hands-free loop: a finished answer is read aloud; when reading ends
+        // (or there is nothing to read) listening resumes.
+        speechReader?.let { reader ->
+            viewModelScope.launch(coroutineExceptionHandler) {
+                var wasGenerating = false
+                _input.collect { st ->
+                    if (wasGenerating && !st.isGenerating && _handsFree.value) {
+                        val last = _transcript.value.messages.lastOrNull()
+                        if (last != null && last.role == Role.ASSISTANT && last.content.isNotBlank()) {
+                            reader.toggle(last.id, last.content)
+                        } else {
+                            startDictation()
+                        }
+                    }
+                    wasGenerating = st.isGenerating
+                }
+            }
+            viewModelScope.launch(coroutineExceptionHandler) {
+                var previous: String? = null
+                reader.speakingId.collect { id ->
+                    if (previous != null && id == null && _handsFree.value && !_input.value.isGenerating) {
+                        handsFreeRetries = 0
+                        startDictation()
+                    }
+                    previous = id
+                }
+            }
+        }
         // Thermal protection: stop a LOCAL generation when the phone reaches a
         // critical temperature (the UI warns earlier, at HOT).
         thermalMonitor?.let { monitor ->
@@ -2093,6 +2121,23 @@ class ChatViewModel @Inject constructor(
     val thermalLevel: kotlinx.coroutines.flow.StateFlow<com.warped.data.local.inference.ThermalMonitor.Level> =
         thermalMonitor?.level ?: kotlinx.coroutines.flow.MutableStateFlow(com.warped.data.local.inference.ThermalMonitor.Level.NONE)
 
+    private val _handsFree = MutableStateFlow(false)
+    /** Hands-free conversation: listen → send → read the answer aloud → listen. */
+    val handsFree: StateFlow<Boolean> = _handsFree.asStateFlow()
+    private var handsFreeRetries = 0
+
+    fun toggleHandsFree() {
+        if (_handsFree.value) {
+            _handsFree.value = false
+            stopDictation()
+            speechReader?.stop()
+        } else {
+            _handsFree.value = true
+            handsFreeRetries = 0
+            if (!_input.value.isGenerating) startDictation()
+        }
+    }
+
     /** Id of the message being read aloud, or null. */
     val speakingMessageId: kotlinx.coroutines.flow.StateFlow<String?> =
         speechReader?.speakingId ?: kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
@@ -2261,6 +2306,11 @@ class ChatViewModel @Inject constructor(
                 state.copy(inputText = inserted)
             }
         }
+        // Hands-free: the finished utterance is sent right away.
+        if (_handsFree.value && !_input.value.isGenerating) {
+            val toSend = _input.value.inputText
+            if (toSend.isNotBlank()) sendMessage(toSend)
+        }
     }
 
     /**
@@ -2271,11 +2321,23 @@ class ChatViewModel @Inject constructor(
      * arrived. No event emission, no error copy.
      */
     internal fun onDictationError(error: Int) {
+        if (_handsFree.value && _isListening.value) {
+            // Silence/no-match in hands-free mode: keep the conversation going
+            // a few times, then give up so the mic is never stuck open.
+            handsFreeRetries++
+            if (handsFreeRetries > HANDS_FREE_MAX_RETRIES) _handsFree.value = false
+        }
         if (!_isListening.value) return
         Timber.w("Voice: recognition error $error, keeping partial draft")
         lastPartial = ""
         partialAnchor = null
         _isListening.value = false
+        if (_handsFree.value && !_input.value.isGenerating) {
+            viewModelScope.launch(coroutineExceptionHandler) {
+                kotlinx.coroutines.delay(300) // let the recognizer release
+                if (_handsFree.value) startDictation()
+            }
+        }
     }
 
     /**
@@ -3919,6 +3981,8 @@ class ChatViewModel @Inject constructor(
         const val MOUNT_JOIN_TIMEOUT_MS = 30_000L
         /** Streaming answers are checkpointed to Room at most this often. */
         const val DRAFT_SAVE_INTERVAL_MS = 3_000L
+        /** Consecutive silent listens before hands-free mode turns itself off. */
+        const val HANDS_FREE_MAX_RETRIES = 2
     }
 
     private suspend fun mountBody(filePath: String) {
