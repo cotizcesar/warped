@@ -29,6 +29,14 @@ android {
         this.versionName = versionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "LITERTLM_VERSION", "\"${libs.versions.litertlm.get()}\"")
+        // Play policy (AI-generated content): in-app reports go to this address.
+        // Set with -Pwarped.supportEmail=... or in gradle.properties; empty =
+        // reports open the system share sheet instead.
+        buildConfigField(
+            "String",
+            "SUPPORT_EMAIL",
+            "\"${(project.findProperty("warped.supportEmail") as String?).orEmpty()}\""
+        )
         // 32-bit ABIs excluded (2026-10-01): litertlm-android ships .so ONLY
         // for arm64-v8a/x86_64 — a 32-bit install would crash with
         // UnsatisfiedLinkError on first local-model load (the 1.7.1 vitals

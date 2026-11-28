@@ -434,6 +434,16 @@
     <string name="err_engine_load_failed">No se pudo cargar el modelo local.</string>
     <string name="err_native">El motor local tuvo un error nativo.</string>
     <string name="err_unknown">Algo salió mal.</string>
+    <string name="cd_report_content">Reportar esta respuesta</string>
+    <string name="report_title">Reportar respuesta de IA</string>
+    <string name="report_desc">Cuéntanos qué está mal en esta respuesta generada por IA. Se abrirá tu app de correo con el reporte para que lo revises antes de enviarlo.</string>
+    <string name="report_reason_harmful">Dañina o peligrosa</string>
+    <string name="report_reason_sexual">Contenido sexual</string>
+    <string name="report_reason_hate">Odio o acoso</string>
+    <string name="report_reason_misinfo">Desinformación</string>
+    <string name="report_reason_other">Otro</string>
+    <string name="report_comment">Comentario (opcional)</string>
+    <string name="report_send">Reportar</string>
     <string name="settings_section_display">Pantalla</string>
     <string name="settings_code_theme">Tema de código</string>
     <string name="settings_code_theme_desc">Esquema de colores para los bloques de código en el chat</string>

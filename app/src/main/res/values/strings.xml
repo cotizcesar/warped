@@ -432,6 +432,16 @@
     <string name="err_engine_load_failed">The local model could not be loaded.</string>
     <string name="err_native">The local engine hit a native error.</string>
     <string name="err_unknown">Something went wrong.</string>
+    <string name="cd_report_content">Report this answer</string>
+    <string name="report_title">Report AI answer</string>
+    <string name="report_desc">Tell us what is wrong with this AI-generated answer. Your email app opens with the report so you can review it before sending.</string>
+    <string name="report_reason_harmful">Harmful or dangerous</string>
+    <string name="report_reason_sexual">Sexual content</string>
+    <string name="report_reason_hate">Hate or harassment</string>
+    <string name="report_reason_misinfo">Misinformation</string>
+    <string name="report_reason_other">Other</string>
+    <string name="report_comment">Comment (optional)</string>
+    <string name="report_send">Report</string>
     <string name="settings_section_display">Display</string>
     <string name="settings_code_theme">Code Theme</string>
     <string name="settings_code_theme_desc">Color scheme for code blocks in chat</string>

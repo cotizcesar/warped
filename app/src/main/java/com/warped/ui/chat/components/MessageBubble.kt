@@ -29,6 +29,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Stop
@@ -108,6 +109,8 @@ fun MessageBubble(
     // Regenerate (last assistant reply) / edit (user message). Null = hidden.
     onRegenerate: (() -> Unit)? = null,
     onEdit: (() -> Unit)? = null,
+    // Play AI-content policy: report this AI answer. Null = hidden.
+    onReport: (() -> Unit)? = null,
 ) {
     val isUser = message.role == Role.USER
     // Phase 49 (DEL-01): persisted tool rows render as collapsed transcript
@@ -501,8 +504,18 @@ fun MessageBubble(
         }
         // Stats + read-aloud + regenerate below the bubble
         val canSpeak = !isUser && !isStreaming && onToggleSpeak != null && message.content.isNotBlank()
-        if (!isUser && (!message.stats.isNullOrBlank() || canSpeak || onRegenerate != null)) {
+        if (!isUser && (!message.stats.isNullOrBlank() || canSpeak || onRegenerate != null || onReport != null)) {
             androidx.compose.foundation.layout.Row(verticalAlignment = Alignment.CenterVertically) {
+                if (onReport != null && !isStreaming) {
+                    androidx.compose.material3.IconButton(onClick = onReport, modifier = Modifier.size(32.dp)) {
+                        androidx.compose.material3.Icon(
+                            androidx.compose.material.icons.Icons.Outlined.Flag,
+                            contentDescription = androidx.compose.ui.res.stringResource(com.warped.R.string.cd_report_content),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
                 if (onRegenerate != null && !isStreaming) {
                     androidx.compose.material3.IconButton(onClick = onRegenerate, modifier = Modifier.size(32.dp)) {
                         androidx.compose.material3.Icon(

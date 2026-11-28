@@ -30,6 +30,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.automirrored.filled.Notes
 import androidx.compose.material.icons.filled.Circle
@@ -114,6 +115,7 @@ fun ChatScreen(
     val systemPrompt by viewModel.systemPrompt.collectAsStateWithLifecycle()
     var showSystemPromptDialog by remember { mutableStateOf(false) }
     var showParamsDialog by remember { mutableStateOf(false) }
+    var reportingMessage by remember { mutableStateOf<com.warped.domain.model.ChatMessage?>(null) }
     val savedPersonas by viewModel.savedPersonas.collectAsStateWithLifecycle()
     val speakingMessageId by viewModel.speakingMessageId.collectAsStateWithLifecycle()
     val transcript by viewModel.transcriptState.collectAsStateWithLifecycle()
@@ -684,6 +686,15 @@ fun ChatScreen(
                     { showParamsDialog = true }
                 } else null,
             )
+            reportingMessage?.let { reported ->
+                ReportContentDialog(
+                    onDismiss = { reportingMessage = null },
+                    onSubmit = { reason, comment ->
+                        ContentReport.open(context, reason, comment, selectedModelName, reported.content)
+                        reportingMessage = null
+                    },
+                )
+            }
             if (showParamsDialog) {
                 com.warped.ui.components.ModelParamsDialog(
                     title = stringResource(R.string.params_dialog_title_fmt, selectedModelName ?: ""),
@@ -781,6 +792,9 @@ fun ChatScreen(
                                     } else null,
                                     onEdit = if (!input.isGenerating && message.role == Role.USER) {
                                         { viewModel.editUserMessage(message.id) }
+                                    } else null,
+                                    onReport = if (message.role == Role.ASSISTANT) {
+                                        { reportingMessage = message }
                                     } else null,
                                 )
                             }
@@ -1565,4 +1579,60 @@ private fun ContextUsageBar(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
+}
+
+/** Report an AI answer (Play AI-generated content policy). */
+@Composable
+private fun ReportContentDialog(
+    onDismiss: () -> Unit,
+    onSubmit: (ContentReport.Reason, String) -> Unit,
+) {
+    var reason by remember { mutableStateOf(ContentReport.Reason.HARMFUL) }
+    var comment by remember { mutableStateOf("") }
+    val labels = mapOf(
+        ContentReport.Reason.HARMFUL to R.string.report_reason_harmful,
+        ContentReport.Reason.SEXUAL to R.string.report_reason_sexual,
+        ContentReport.Reason.HATE to R.string.report_reason_hate,
+        ContentReport.Reason.MISINFORMATION to R.string.report_reason_misinfo,
+        ContentReport.Reason.OTHER to R.string.report_reason_other,
+    )
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Outlined.Flag, contentDescription = null) },
+        title = { Text(stringResource(R.string.report_title)) },
+        text = {
+            Column {
+                Text(
+                    stringResource(R.string.report_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(8.dp))
+                labels.forEach { (r, label) ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().clickable { reason = r }
+                    ) {
+                        androidx.compose.material3.RadioButton(selected = reason == r, onClick = { reason = r })
+                        Text(stringResource(label))
+                    }
+                }
+                androidx.compose.material3.OutlinedTextField(
+                    value = comment,
+                    onValueChange = { comment = it.take(1_000) },
+                    label = { Text(stringResource(R.string.report_comment)) },
+                    minLines = 2,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            androidx.compose.material3.TextButton(onClick = { onSubmit(reason, comment) }) {
+                Text(stringResource(R.string.report_send))
+            }
+        },
+        dismissButton = {
+            androidx.compose.material3.TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+        },
+    )
 }
