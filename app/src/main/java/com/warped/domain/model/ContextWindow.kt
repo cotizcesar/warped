@@ -23,9 +23,14 @@ object ContextWindow {
     private const val TOKENS_PER_MESSAGE_OVERHEAD = 4
     private const val MIN_INPUT_BUDGET = 256
 
+    /**
+     * Only USER images reach the engine (attachments carried as vision input);
+     * images on ASSISTANT turns (locally generated pictures) are display-only
+     * and never sent, so they cost nothing here.
+     */
     fun estimateTokens(message: ChatMessage): Int =
         message.content.length / CHARS_PER_TOKEN +
-            message.imageUris.size * TOKENS_PER_IMAGE +
+            (if (message.role == Role.USER) message.imageUris.size * TOKENS_PER_IMAGE else 0) +
             TOKENS_PER_MESSAGE_OVERHEAD
 
     fun estimateTokens(messages: List<ChatMessage>): Int = messages.sumOf { estimateTokens(it) }

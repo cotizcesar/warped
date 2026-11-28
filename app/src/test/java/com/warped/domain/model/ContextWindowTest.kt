@@ -59,4 +59,11 @@ class ContextWindowTest {
         val withImage = ChatMessage(role = Role.USER, content = "", imageUris = listOf("data:x"))
         assertThat(ContextWindow.estimateTokens(withImage)).isAtLeast(260)
     }
+
+    @Test
+    fun `generated images on assistant turns are display-only and cost nothing`() {
+        val generated = ChatMessage(role = Role.ASSISTANT, content = "", imageUris = listOf("data:x", "data:y"))
+        val plain = ChatMessage(role = Role.ASSISTANT, content = "")
+        assertThat(ContextWindow.estimateTokens(generated)).isEqualTo(ContextWindow.estimateTokens(plain))
+    }
 }
