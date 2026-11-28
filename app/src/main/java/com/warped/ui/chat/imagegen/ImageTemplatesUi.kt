@@ -37,6 +37,8 @@ import androidx.compose.material.icons.outlined.Face
 import androidx.compose.material.icons.outlined.Landscape
 import androidx.compose.material.icons.outlined.LocalFlorist
 import androidx.compose.material.icons.outlined.Pets
+import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.ShoppingBag
 import androidx.compose.material.icons.outlined.Verified
 import androidx.compose.material3.Button
@@ -89,6 +91,12 @@ private fun lookFor(id: String): TemplateLook = when (id) {
     "landscape" -> TemplateLook(Color(0xFF9CC7E8), Color(0xFF5E93BD), Icons.Outlined.Landscape, R.drawable.tpl_landscape)
     "character" -> TemplateLook(Color(0xFFE8D6C4), Color(0xFFC4A688), Icons.Outlined.Face, R.drawable.tpl_character)
     "product" -> TemplateLook(Color(0xFFEDE7DD), Color(0xFFCFC3B0), Icons.Outlined.ShoppingBag, R.drawable.tpl_product)
+    "photo_anime" -> TemplateLook(Color(0xFFF6B7C4), Color(0xFFE07C93), Icons.Outlined.Face, R.drawable.tpl_photo_anime)
+    "photo_watercolor" -> TemplateLook(Color(0xFFC9DDF0), Color(0xFF8FB3D9), Icons.Outlined.Brush, R.drawable.tpl_photo_watercolor)
+    "photo_oil" -> TemplateLook(Color(0xFFE3C9A0), Color(0xFFB98F55), Icons.Outlined.Brush, R.drawable.tpl_photo_oil)
+    "photo_sketch" -> TemplateLook(Color(0xFFEDEDED), Color(0xFFBDBDBD), Icons.Outlined.Brush, R.drawable.tpl_photo_sketch)
+    "photo_cartoon3d" -> TemplateLook(Color(0xFFFFD59E), Color(0xFFF2A65A), Icons.Outlined.EmojiEmotions, R.drawable.tpl_photo_cartoon3d)
+    "photo_80s" -> TemplateLook(Color(0xFFE7B9A8), Color(0xFFB9806C), Icons.Outlined.Face, R.drawable.tpl_photo_80s)
     "aerial" -> TemplateLook(Color(0xFF8BC48A), Color(0xFF4F8F4E), Icons.Outlined.Landscape, R.drawable.tpl_aerial)
     "collector_tin" -> TemplateLook(Color(0xFFB8D4B0), Color(0xFF86AD7C), Icons.Outlined.ShoppingBag, R.drawable.tpl_collector_tin)
     "sketch" -> TemplateLook(Color(0xFFF2F2EE), Color(0xFFD9D9D2), Icons.Outlined.Brush, R.drawable.tpl_sketch)
@@ -110,6 +118,7 @@ fun ImageTemplatesSheet(
     onDismiss: () -> Unit,
     onFreePrompt: () -> Unit,
     onTryTemplate: (ImageTemplate) -> Unit,
+    onPickPhoto: (template: ImageTemplate, fromCamera: Boolean) -> Unit = { _, _ -> },
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var selected by remember { mutableStateOf<ImageTemplate?>(null) }
@@ -118,7 +127,12 @@ fun ImageTemplatesSheet(
             if (template == null) {
                 TemplateGrid(onFreePrompt = onFreePrompt, onPick = { selected = it }, onClose = onDismiss)
             } else {
-                TemplateDetail(template, onBack = { selected = null }, onTry = { onTryTemplate(template) })
+                TemplateDetail(
+                    template,
+                    onBack = { selected = null },
+                    onTry = { onTryTemplate(template) },
+                    onPickPhoto = { fromCamera -> onPickPhoto(template, fromCamera) },
+                )
             }
         }
     }
@@ -214,7 +228,7 @@ private fun TemplateTile(template: ImageTemplate, onClick: () -> Unit) {
 }
 
 @Composable
-private fun TemplateDetail(template: ImageTemplate, onBack: () -> Unit, onTry: () -> Unit) {
+private fun TemplateDetail(template: ImageTemplate, onBack: () -> Unit, onTry: () -> Unit, onPickPhoto: (Boolean) -> Unit) {
     Column(Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
         Box {
             TemplateArt(template, Modifier.fillMaxWidth().aspectRatio(1.2f))
@@ -240,8 +254,31 @@ private fun TemplateDetail(template: ImageTemplate, onBack: () -> Unit, onTry: (
             modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp)
         )
         Spacer(Modifier.height(24.dp))
-        Button(onClick = onTry, modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp).height(52.dp)) {
-            Text(stringResource(R.string.templates_try))
+        if (template.needsPhoto) {
+            // Photo templates restyle the user's own picture (img2img).
+            Button(onClick = { onPickPhoto(false) }, modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp).height(52.dp)) {
+                Icon(Icons.Outlined.PhotoLibrary, null, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.size(8.dp))
+                Text(stringResource(R.string.templates_upload_photo))
+            }
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(onClick = { onPickPhoto(true) }, modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp).height(52.dp)) {
+                Icon(Icons.Outlined.PhotoCamera, null, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.size(8.dp))
+                Text(stringResource(R.string.templates_take_photo))
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                stringResource(R.string.templates_photo_note) + "\n" + com.warped.data.local.imagegen.ImageBundles.PHOTO_ENCODER_CREDIT,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp)
+            )
+        } else {
+            Button(onClick = onTry, modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp).height(52.dp)) {
+                Text(stringResource(R.string.templates_try))
+            }
         }
     }
 }

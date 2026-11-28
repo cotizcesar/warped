@@ -129,7 +129,7 @@ fun ImagineScreen(
             }
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Text(
-                    "${bundle.attribution} · ${bundle.license}",
+                    "${bundle.attribution} · ${bundle.license}\n${ImageBundles.PHOTO_ENCODER_CREDIT}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 8.dp)

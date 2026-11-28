@@ -3,7 +3,21 @@
 Owner ask (2026-11-27): ChatGPT-style "Trending" templates that take a photo
 (e.g. "90s anime", "80s flashback", "caricature") and restyle it.
 
-## Status: not possible with the shipped bundle
+## Status: IMPLEMENTED (2026-11-28)
+
+Probed the bundle (scheduler graphs are arithmetic: initial = ε·14.6146,
+scale = x/√(σ²+1), step = x − σ·ε̂; timestep t17 = 999 is a UNet input), so
+img2img needs no re-export: the runner computes those three for σ(t) and
+feeds t, start latent = photo + σ(t)·ε. Photo → latent with the TAESD encoder
+converted to LiteRT (4.9 MB asset, MIT, |Δ| vs torch 1e-5;
+tools/imagegen/convert_taesd_encoder.py). Pixel 8: ~69 s per photo.
+
+Key finding: without a subject in the prompt, strong restyles drift away from
+the person; with it ("an old man with a white beard") identity cues survive.
+So photo templates ask "What is in your photo?" after the photo is chosen.
+Strengths: anime 0.85, watercolor/oil 0.9, sketch/3D 0.8, 80s 0.85.
+
+## Original analysis (before implementation)
 
 `warped-community/SD-Turbo-Mobile-INT8-litert` (mirror of frankdu's
 conversion) contains only text→image graphs: CLIP text encoder, UNet,

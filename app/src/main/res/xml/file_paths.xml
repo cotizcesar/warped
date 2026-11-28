@@ -2,4 +2,6 @@
 <paths>
     <!-- Only generated images are shareable -->
     <files-path name="generated_images" path="imagegen/out/" />
+    <!-- Camera capture for photo templates (temporary, cache only) -->
+    <cache-path name="camera" path="camera/" />
 </paths>

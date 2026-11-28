@@ -67,9 +67,24 @@ class ChatImageGeneration(
     /** When on, the next sends generate an image in the chat instead of text. */
     val mode: StateFlow<Boolean> = _mode.asStateFlow()
 
-    /** Guided template questions; finishing generates in this chat. */
+    /** Photo waiting for its template questions to be answered. */
+    @Volatile private var pendingPhoto: android.graphics.Bitmap? = null
+
+    /** Guided template questions; finishing generates in this chat (from the photo for photo templates). */
     val wizard = ImageWizard { template, prompt, summary ->
-        generate(prompt, displayText = summary, captionTitle = template.title.get())
+        val photo = pendingPhoto
+        pendingPhoto = null
+        if (template.needsPhoto) {
+            if (photo != null) generateFromPhoto(template, photo, prompt, summary)
+        } else {
+            generate(prompt, displayText = summary, captionTitle = template.title.get())
+        }
+    }
+
+    /** Photo template: keep the photo, then ask what is in it before restyling. */
+    fun startPhotoTemplate(template: com.warped.data.local.imagegen.ImageTemplate, photo: android.graphics.Bitmap) {
+        pendingPhoto = photo
+        wizard.start(template)
     }
 
     val available: Boolean get() = engine != null
@@ -107,7 +122,36 @@ class ChatImageGeneration(
      * the prompt (Regenerate reads it; it also gives the chat model context).
      * Runs in the engine's scope so backing out of the chat does not lose it.
      */
-    fun generate(prompt: String, displayText: String = prompt, captionTitle: String? = null) {
+    /**
+     * Restyles the user's [photo] with a photo template (img2img). The user
+     * turn shows the photo and the template name.
+     */
+    fun generateFromPhoto(
+        template: com.warped.data.local.imagegen.ImageTemplate,
+        photo: android.graphics.Bitmap,
+        prompt: String = template.buildPrompt(emptyMap()),
+        summary: String = template.title.get(),
+    ) {
+        val strength = template.photoStrength ?: return
+        val photoUrl = jpegDataUrl(photo, maxEdge = 768)
+        generate(
+            prompt = prompt,
+            displayText = summary,
+            captionTitle = template.title.get(),
+            source = photo,
+            strength = strength,
+            userImages = listOf(photoUrl),
+        )
+    }
+
+    fun generate(
+        prompt: String,
+        displayText: String = prompt,
+        captionTitle: String? = null,
+        source: android.graphics.Bitmap? = null,
+        strength: Float = 0.8f,
+        userImages: List<String> = emptyList(),
+    ) {
         val e = engine ?: return
         if (PromptSafety.isBlocked(prompt)) {
             host.snackbar(context.getString(R.string.imagine_err_blocked))
@@ -118,7 +162,7 @@ class ChatImageGeneration(
             return
         }
         Timber.d("ImageChat: start")
-        val userMessage = ChatMessage(role = Role.USER, content = displayText)
+        val userMessage = ChatMessage(role = Role.USER, content = displayText, imageUris = userImages)
         host.onStarted(userMessage)
         rawProgress.value = ImageGenProgress(0, 1, "prepare", 0)
         _view.value = ImageProgressEstimator.View(0f, ImageProgressEstimator.Stage.PREPARE)
@@ -149,13 +193,14 @@ class ChatImageGeneration(
                 host.saveMessage(conversationId, userMessage)
                 val seed = kotlin.random.Random.nextLong(0, Int.MAX_VALUE.toLong())
                 val started = System.currentTimeMillis()
-                val file = e.generate(prompt, seed)
+                val file = e.generate(prompt, seed, source, strength)
                 val elapsed = System.currentTimeMillis() - started
                 val dataUrl = withContext(Dispatchers.IO) { dataUrlOf(file) }
                 val answer = ChatMessage(
                     role = Role.ASSISTANT,
                     content = context.getString(R.string.image_generated_caption, captionTitle ?: prompt) +
-                        "\n\n" + PROMPT_PREFIX + prompt,
+                        "\n\n" + PROMPT_PREFIX + prompt +
+                        (if (source != null) "\n" + STRENGTH_PREFIX + strength else ""),
                     imageUris = listOf(dataUrl),
                     stats = "${ImageBundles.SD_TURBO.displayName} · seed $seed · " +
                         String.format(Locale.US, "%.1f s", elapsed / 1000.0),
@@ -191,6 +236,33 @@ class ChatImageGeneration(
     companion object {
         /** Marks the SD prompt inside a generated-image answer. */
         const val PROMPT_PREFIX = "Prompt: "
+
+        /** Present on photo (img2img) answers: Regenerate restyles the user's photo again. */
+        const val STRENGTH_PREFIX = "Photo strength: "
+
+        /** img2img strength stored in a photo answer, or null for text-to-image answers. */
+        fun strengthOf(message: ChatMessage?): Float? =
+            message?.content?.lineSequence()?.firstOrNull { it.startsWith(STRENGTH_PREFIX) }
+                ?.removePrefix(STRENGTH_PREFIX)?.trim()?.toFloatOrNull()
+
+        /** Downscaled JPEG data URL for showing (and later re-using) a photo in the chat. */
+        fun jpegDataUrl(bitmap: android.graphics.Bitmap, maxEdge: Int): String {
+            val scale = minOf(1f, maxEdge.toFloat() / maxOf(bitmap.width, bitmap.height))
+            val scaled = if (scale < 1f) {
+                android.graphics.Bitmap.createScaledBitmap(bitmap, (bitmap.width * scale).toInt(), (bitmap.height * scale).toInt(), true)
+            } else bitmap
+            val bytes = java.io.ByteArrayOutputStream().use { out ->
+                scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, out); out.toByteArray()
+            }
+            if (scaled !== bitmap) scaled.recycle()
+            return "data:image/jpeg;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP)
+        }
+
+        /** Decodes a data URL stored in a message back into a bitmap (null when malformed). */
+        fun bitmapOf(dataUrl: String): android.graphics.Bitmap? = runCatching {
+            val bytes = Base64.decode(dataUrl.substringAfter("base64,"), Base64.DEFAULT)
+            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        }.getOrNull()
 
         /** The prompt stored in a generated-image answer, or null for any other message. */
         fun promptOf(message: ChatMessage?): String? =

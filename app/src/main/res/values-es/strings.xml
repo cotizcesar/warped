@@ -677,6 +677,10 @@
     <string name="imgwizard_create">Crear</string>
     <string name="templates_tab_trending">Tendencias</string>
     <string name="templates_tab_templates">Plantillas</string>
+    <string name="templates_upload_photo">Subir foto</string>
+    <string name="templates_take_photo">Tomar foto</string>
+    <string name="templates_photo_note">Funciona en este teléfono; tu foto nunca sale de él. Conserva la composición y los colores — los rostros no se verán exactamente como la persona.</string>
+    <string name="templates_photo_error">No se pudo abrir esa foto.</string>
     <string name="settings_section_display">Pantalla</string>
     <string name="settings_code_theme">Tema de código</string>
     <string name="settings_code_theme_desc">Esquema de colores para los bloques de código en el chat</string>

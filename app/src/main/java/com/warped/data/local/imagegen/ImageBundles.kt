@@ -4,6 +4,9 @@ import java.io.File
 
 /** Image-generation bundles offered by Warped (mirrored in warped-community). */
 object ImageBundles {
+    /** Photo templates' encoder (bundled in assets/imagegen; full text in TAESD_LICENSE.txt). */
+    const val PHOTO_ENCODER_CREDIT = "Photo encoder: TAESD © 2023 Ollin Boer Bohan, MIT License"
+
     data class Bundle(
         val id: String,
         val displayName: String,

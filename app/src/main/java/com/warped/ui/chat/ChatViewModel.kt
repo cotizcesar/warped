@@ -2037,7 +2037,15 @@ class ChatViewModel @Inject constructor(
         truncateFrom(lastUserIndex)
         if (imagePrompt != null && images.available) {
             val title = last!!.content.substringBefore("\n").substringAfter(": ", "").ifBlank { null }
-            images.generate(imagePrompt, displayText = userText, captionTitle = title)
+            // Photo answers restyle the same photo again (it lives in the user turn).
+            val userPhoto = messages[lastUserIndex].imageUris.firstOrNull()
+            val strength = com.warped.ui.chat.imagegen.ChatImageGeneration.strengthOf(last)
+            val source = if (strength != null && userPhoto != null) com.warped.ui.chat.imagegen.ChatImageGeneration.bitmapOf(userPhoto) else null
+            images.generate(
+                imagePrompt, displayText = userText, captionTitle = title,
+                source = source, strength = strength ?: 0.8f,
+                userImages = if (source != null) listOfNotNull(userPhoto) else emptyList(),
+            )
         } else {
             sendMessage(userText)
         }

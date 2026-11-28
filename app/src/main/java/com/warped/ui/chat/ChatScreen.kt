@@ -527,8 +527,48 @@ fun ChatScreen(
     var showTemplates by remember { mutableStateOf(false) }
     // "Create an image": templates when the model is ready, else the download screen.
     val onCreateImage = { if (viewModel.images.modelInstalled()) showTemplates = true else onOpenImagine() }
+    // Photo templates: pick or shoot a photo, then restyle it in this chat.
+    var pendingPhotoTemplate by remember { mutableStateOf<com.warped.data.local.imagegen.ImageTemplate?>(null) }
+    val photoContext = LocalContext.current
+    val photoScope = rememberCoroutineScope()
+    val photoErrorText = stringResource(R.string.templates_photo_error)
+    val onPhotoChosen: (android.net.Uri?) -> Unit = { uri ->
+        val template = pendingPhotoTemplate
+        pendingPhotoTemplate = null
+        if (uri != null && template != null) {
+            photoScope.launch {
+                val bitmap = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    com.warped.ui.chat.imagegen.PhotoDecoder.decode(photoContext, uri, maxEdge = 1024)
+                }
+                if (bitmap != null) viewModel.images.startPhotoTemplate(template, bitmap)
+                else android.widget.Toast.makeText(photoContext, photoErrorText, android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+    val pickPhoto = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()
+    ) { uri -> onPhotoChosen(uri) }
+    var cameraUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    val takePhoto = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.TakePicture()
+    ) { ok -> onPhotoChosen(if (ok) cameraUri else null) }
     if (showTemplates) {
         com.warped.ui.chat.imagegen.ImageTemplatesSheet(
+            onPickPhoto = { t, fromCamera ->
+                showTemplates = false
+                pendingPhotoTemplate = t
+                if (fromCamera) {
+                    val uri = com.warped.ui.chat.imagegen.PhotoDecoder.newCameraUri(photoContext)
+                    cameraUri = uri
+                    takePhoto.launch(uri)
+                } else {
+                    pickPhoto.launch(
+                        androidx.activity.result.PickVisualMediaRequest(
+                            androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly
+                        )
+                    )
+                }
+            },
             onDismiss = { showTemplates = false },
             onFreePrompt = {
                 showTemplates = false

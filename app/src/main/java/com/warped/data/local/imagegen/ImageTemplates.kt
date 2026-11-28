@@ -35,7 +35,14 @@ data class ImageTemplate(
     val questions: List<TemplateQuestion>,
     val recipe: String,
     val category: Category = Category.TEMPLATES,
+    /**
+     * Non-null for photo templates (img2img): how far the result may drift
+     * from the user's photo. ~0.75 keeps it recognisable, ~0.85 restyles hard.
+     */
+    val photoStrength: Float? = null,
 ) {
+    val needsPhoto: Boolean get() = photoStrength != null
+
     enum class Category { TRENDING, TEMPLATES }
 
     /** Final English prompt; blank/skipped answers fall back to each question's default. */
@@ -130,8 +137,71 @@ private val TRENDING = listOf(
     ),
 )
 
+/**
+ * "What is in your photo?" — asked after the photo is chosen. Tested on the
+ * bundle: without a subject, strong restyles drift away from the person;
+ * with it, identity cues (age, beard, hair) survive.
+ */
+private val PHOTO_SUBJECT = TemplateQuestion(
+    "subject", L10n("What is in your photo?", "¿Qué hay en tu foto?"),
+    L10n("An old man with a white beard…", "Un señor mayor con barba blanca…"),
+    listOf(
+        o("A man", "Un hombre", "portrait of a man"), o("A woman", "Una mujer", "portrait of a woman"),
+        o("A child", "Un niño", "portrait of a child"), o("A couple", "Una pareja", "two people together"),
+        o("A dog", "Un perro", "a dog"), o("A cat", "Un gato", "a cat"),
+        o("A landscape", "Un paisaje", "a landscape"),
+    ),
+    default = "a person",
+)
+
+/** Restyle-your-photo looks (img2img on the photo; recipes are style-first for CLIP). */
+private val PHOTO = listOf(
+    ImageTemplate(
+        id = "photo_anime", title = L10n("Anime version", "Versión anime"),
+        description = L10n("Turn your photo into a 90s anime frame.", "Convierte tu foto en un fotograma de anime de los 90."),
+        questions = listOf(PHOTO_SUBJECT),
+        recipe = "90s anime screenshot, cel shading, flat colors, clean line art, {subject}",
+        category = ImageTemplate.Category.TRENDING, photoStrength = 0.85f,
+    ),
+    ImageTemplate(
+        id = "photo_watercolor", title = L10n("Watercolor", "Acuarela"),
+        description = L10n("Repaint your photo as a soft watercolor.", "Repinta tu foto como una acuarela suave."),
+        questions = listOf(PHOTO_SUBJECT),
+        recipe = "watercolor painting, soft washes, paper texture, delicate brush strokes, pastel colors, {subject}",
+        category = ImageTemplate.Category.TRENDING, photoStrength = 0.9f,
+    ),
+    ImageTemplate(
+        id = "photo_oil", title = L10n("Oil painting", "Óleo"),
+        description = L10n("Your photo as a classical oil painting.", "Tu foto como un óleo clásico."),
+        questions = listOf(PHOTO_SUBJECT),
+        recipe = "classical oil painting, visible brush strokes, rich warm colors, museum masterpiece, {subject}",
+        category = ImageTemplate.Category.TRENDING, photoStrength = 0.9f,
+    ),
+    ImageTemplate(
+        id = "photo_sketch", title = L10n("Pencil sketch", "Boceto a lápiz"),
+        description = L10n("A hand-drawn graphite version of your photo.", "Una versión a lápiz de tu foto, dibujada a mano."),
+        questions = listOf(PHOTO_SUBJECT),
+        recipe = "detailed graphite pencil sketch, cross hatching, black and white drawing on white paper, {subject}",
+        category = ImageTemplate.Category.TRENDING, photoStrength = 0.8f,
+    ),
+    ImageTemplate(
+        id = "photo_cartoon3d", title = L10n("3D cartoon", "Caricatura 3D"),
+        description = L10n("Your photo as a cute animated-movie character.", "Tu foto como un personaje tierno de película animada."),
+        questions = listOf(PHOTO_SUBJECT),
+        recipe = "3d animated movie character, cute cartoon, big expressive eyes, soft lighting, colorful render, {subject}",
+        category = ImageTemplate.Category.TRENDING, photoStrength = 0.8f,
+    ),
+    ImageTemplate(
+        id = "photo_80s", title = L10n("'80s flashback", "Flashback de los 80"),
+        description = L10n("Send your photo back to the 1980s.", "Lleva tu foto de vuelta a los años 80."),
+        questions = listOf(PHOTO_SUBJECT),
+        recipe = "1980s film photograph, on-camera flash, grainy, faded warm colors, retro 80s fashion, {subject}",
+        category = ImageTemplate.Category.TRENDING, photoStrength = 0.85f,
+    ),
+)
+
 object ImageTemplates {
-    val ALL: List<ImageTemplate> get() = TRENDING + BASE
+    val ALL: List<ImageTemplate> get() = PHOTO + TRENDING + BASE
 
     private val BASE: List<ImageTemplate> = listOf(
         ImageTemplate(

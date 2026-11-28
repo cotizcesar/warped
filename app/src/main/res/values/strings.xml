@@ -671,6 +671,10 @@
     <string name="imgwizard_create">Create</string>
     <string name="templates_tab_trending">Trending</string>
     <string name="templates_tab_templates">Templates</string>
+    <string name="templates_upload_photo">Upload photo</string>
+    <string name="templates_take_photo">Take photo</string>
+    <string name="templates_photo_note">Runs on this phone; your photo never leaves it. Keeps the composition and colors — faces will not look exactly like the person.</string>
+    <string name="templates_photo_error">That photo could not be opened.</string>
     <string name="settings_section_display">Display</string>
     <string name="settings_code_theme">Code Theme</string>
     <string name="settings_code_theme_desc">Color scheme for code blocks in chat</string>
