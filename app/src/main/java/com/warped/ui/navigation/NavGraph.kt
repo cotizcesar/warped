@@ -197,9 +197,11 @@ fun WarpedNavGraph() {
     fun isOn(destinationClass: kotlin.reflect.KClass<*>): Boolean =
         currentDestination?.hierarchy?.any { it.hasRoute(destinationClass) } == true
 
-    ModalNavigationDrawer(
-        drawerState = drawerState,
-        drawerContent = {
+    // Adaptive layout: on expanded widths (tablets, unfolded foldables) the
+    // drawer is a permanent side pane next to the content; phones keep the
+    // modal full-width sheet.
+    val isWide = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 840
+    val drawerPane: @Composable () -> Unit = {
             // QUICK-C: full-width sheet. ModalDrawerSheet caps width at 360dp
             // internally (M3 DrawerSheet sizeIn maxWidth = ContainerWidth,
             // applied AFTER the caller modifier — verified against the
@@ -490,14 +492,14 @@ fun WarpedNavGraph() {
                 }
             }
         }
-    ) {
+    val mainContent: @Composable () -> Unit = mainContent@{
         if (isWizardComplete == null) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(MaterialTheme.colorScheme.background)
             )
-            return@ModalNavigationDrawer
+            return@mainContent
         }
 
         NavHost(navController, startDestination = Screen.Chat) {
@@ -699,6 +701,18 @@ fun WarpedNavGraph() {
                 com.warped.ui.benchmark.BenchmarkScreen(onBack = { navController.popBackStack() })
             }
         }
+    }
+    if (isWide) {
+        androidx.compose.material3.PermanentNavigationDrawer(
+            drawerContent = {
+                Box(modifier = Modifier.width(384.dp).fillMaxHeight()) { drawerPane() }
+            }
+        ) { mainContent() }
+    } else {
+        ModalNavigationDrawer(
+            drawerState = drawerState,
+            drawerContent = drawerPane
+        ) { mainContent() }
     }
 }
 
