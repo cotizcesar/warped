@@ -122,7 +122,7 @@ class LocalApiServerIntegrationTest {
             assertThat(message["role"]!!.jsonPrimitive.content).isEqualTo("assistant")
         }
         assertThat(OpenAiProtocol.isApiHistoryKey(backend.lastRequest!!.historyKey)).isTrue()
-        assertThat(backend.releases.get()).isEqualTo(1)
+        assertThat(awaitReleases(1)).isEqualTo(1)
     }
 
     @Test
@@ -257,10 +257,20 @@ class LocalApiServerIntegrationTest {
         val deadline = System.currentTimeMillis() + 5_000
         while (backend.releases.get() == 0 && System.currentTimeMillis() < deadline) Thread.sleep(20)
         assertThat(backend.cancels.get()).isAtLeast(1)
-        assertThat(backend.releases.get()).isEqualTo(1)
+        assertThat(awaitReleases(1)).isEqualTo(1)
         // The engine is released so the next request is served.
         backend.endless = false
         runBlocking { delay(50) }
         post(port, hello).use { assertThat(it.code).isEqualTo(200) }
+    }
+
+    /**
+     * The server releases the engine right AFTER the response is written, so
+     * a client can finish reading first; wait (bounded) for the release.
+     */
+    private fun awaitReleases(expected: Int, timeoutMs: Long = 2_000): Int {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (backend.releases.get() < expected && System.currentTimeMillis() < deadline) Thread.sleep(10)
+        return backend.releases.get()
     }
 }
