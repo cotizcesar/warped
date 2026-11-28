@@ -49,19 +49,19 @@ jobs:
         run: ./gradlew assembleDebug
 
       # Heavy release-shape verification (R8 fullMode + 16KB gate)
-        # runs on pushes only — PRs get lint/tests/debug, which is what
-        # reviewers need in minutes. Pushes to beta/main still verify
-        # the exact shippable artifact before any release can trigger.
-        - name: Build Release APK (16KB gate artifact)
-          if: github.event_name == 'push'
-          run: |
-            rm -f /tmp/ci-release.jks
-            keytool -genkeypair -keystore /tmp/ci-release.jks -alias ci -keyalg RSA -keysize 2048 -validity 30 -storepass ci-release-pass -keypass ci-release-pass -dname "CN=CI, OU=CI, O=CI, C=US"
-            echo "RELEASE_STORE_FILE=/tmp/ci-release.jks" >> local.properties
-            echo "RELEASE_STORE_PASSWORD=ci-release-pass" >> local.properties
-            echo "RELEASE_KEY_ALIAS=ci" >> local.properties
-            echo "RELEASE_KEY_PASSWORD=ci-release-pass" >> local.properties
-            ./gradlew assembleRelease
+      # runs on pushes only — PRs get lint/tests/debug, which is what
+      # reviewers need in minutes. Pushes to beta/main still verify
+      # the exact shippable artifact before any release can trigger.
+      - name: Build Release APK (16KB gate artifact)
+        if: github.event_name == 'push'
+        run: |
+          rm -f /tmp/ci-release.jks
+          keytool -genkeypair -keystore /tmp/ci-release.jks -alias ci -keyalg RSA -keysize 2048 -validity 30 -storepass ci-release-pass -keypass ci-release-pass -dname "CN=CI, OU=CI, O=CI, C=US"
+          echo "RELEASE_STORE_FILE=/tmp/ci-release.jks" >> local.properties
+          echo "RELEASE_STORE_PASSWORD=ci-release-pass" >> local.properties
+          echo "RELEASE_KEY_ALIAS=ci" >> local.properties
+          echo "RELEASE_KEY_PASSWORD=ci-release-pass" >> local.properties
+          ./gradlew assembleRelease
 
       - name: Verify 16KB native alignment
         if: github.event_name == 'push'

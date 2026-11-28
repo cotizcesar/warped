@@ -248,7 +248,12 @@ dependencies {
     implementation(libs.sqlcipher)
 
     // LiteRT-LM (per LITE-01)
-    implementation(libs.litertlm)
+    implementation(libs.litertlm) {
+        // litert 2.4.0 (via litertlm 0.20.0) pulls Play "ai-delivery"
+        // 0.1.1-alpha01 (on-demand AI pack delivery) — unused by Warped and a
+        // pre-release artifact the dependency audit forbids in release.
+        exclude(group = "com.google.android.play", module = "ai-delivery")
+    }
 
     // Highlights — syntax tokenization engine for code highlighting
     implementation(libs.highlights)
