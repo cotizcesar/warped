@@ -10,6 +10,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Add
@@ -115,6 +116,8 @@ fun WarpedNavGraph() {
     val chatRepository = remember { entryPoint.chatRepository() }
     val activeModelSelection = remember { entryPoint.activeModelSelection() }
     val engineManager = remember { entryPoint.engineManager() }
+    // Image generation entry only where the device can run it (≥ 6 GB class).
+    val imageGenSupported = remember { entryPoint.imageGenerationEngine().isDeviceSupported() }
     val wizardPreferences = remember { entryPoint.wizardPreferences() }
     val chatBackupManager = remember { entryPoint.chatBackupManager() }
 
@@ -290,6 +293,20 @@ fun WarpedNavGraph() {
                             }
                         }
                     )
+                    if (imageGenSupported) {
+                        NavigationDrawerItem(
+                            icon = { Icon(Icons.Filled.AutoAwesome, null, tint = DrawerAccent, modifier = Modifier.size(22.dp)) },
+                            label = { Text(stringResource(R.string.drawer_imagine), color = DrawerAccent, fontWeight = FontWeight.SemiBold, fontSize = 16.sp) },
+                            selected = isOn(Screen.Imagine::class),
+                            colors = NavigationDrawerItemDefaults.colors(unselectedContainerColor = Color.Transparent),
+                            onClick = {
+                                scope.launch {
+                                    drawerState.close()
+                                    navController.navigate(Screen.Imagine) { launchSingleTop = true }
+                                }
+                            }
+                        )
+                    }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
                     Text(stringResource(R.string.recents), color = DrawerTextSecondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp))
@@ -735,6 +752,9 @@ fun WarpedNavGraph() {
                     }
                 )
             }
+            composable<Screen.Imagine> {
+                com.warped.ui.imagine.ImagineScreen(onBack = { navController.popBackStack() })
+            }
             composable<Screen.PromptLab> {
                 com.warped.ui.promptlab.PromptLabScreen(onBack = { navController.popBackStack() })
             }
@@ -767,6 +787,7 @@ interface ChatRepoEntryPoint {
     fun activeModelSelection(): com.warped.domain.model.ActiveModelSelection
     fun engineManager(): com.warped.data.local.inference.EngineManager
     fun wizardPreferences(): WizardPreferences
+    fun imageGenerationEngine(): com.warped.data.local.imagegen.ImageGenerationEngine
     fun chatBackupManager(): ChatBackupManager
     fun quickAccessInbox(): com.warped.util.QuickAccessInbox
 }

@@ -1,6 +1,7 @@
 package com.warped.ui.navigation
 
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.LibraryBooks
 import androidx.compose.material.icons.filled.Dns
@@ -46,6 +47,9 @@ sealed interface Screen {
     data object Settings : Screen
 
     @Serializable
+    data object Imagine : Screen
+
+    @Serializable
     data object Help : Screen
 
     @Serializable
@@ -75,6 +79,7 @@ val Screen.route: String
         Screen.HuggingFace -> "huggingface"
         Screen.Presets -> "presets"
         Screen.Settings -> "settings"
+        Screen.Imagine -> "imagine"
         Screen.Help -> "help"
         Screen.Wizard -> "wizard"
         is Screen.WizardReview -> "wizard?review=$review"
@@ -94,6 +99,7 @@ val Screen.label: String
         Screen.HuggingFace -> "Model catalog"
         Screen.Presets -> "Presets"
         Screen.Settings -> "Settings"
+        Screen.Imagine -> "Generate image"
         Screen.Help -> "Help"
         Screen.Wizard -> "Wizard"
         is Screen.WizardReview -> "Wizard"
@@ -113,6 +119,7 @@ val Screen.icon: ImageVector
         Screen.HuggingFace -> Icons.Filled.Download
         Screen.Presets -> Icons.Filled.Settings
         Screen.Settings -> Icons.Filled.Settings
+        Screen.Imagine -> Icons.Filled.AutoAwesome
         Screen.Help -> Icons.Filled.Info
         Screen.Wizard -> Icons.Filled.Explore
         is Screen.WizardReview -> Icons.Filled.Explore

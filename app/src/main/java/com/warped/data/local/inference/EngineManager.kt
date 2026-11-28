@@ -114,6 +114,14 @@ class EngineManager @Inject constructor(
         }
     }
 
+    /**
+     * Synchronous unload for callers that must have the memory back before
+     * continuing (image generation). Background threads only.
+     */
+    fun unloadNow() {
+        switchLock.withLock { closeNowLocked() }
+    }
+
     /** ≤3 GB / Android Go device (see [LowRamDevice]). */
     fun isLowRamDevice(): Boolean = LowRamDevice.isLowRam(context)
 
