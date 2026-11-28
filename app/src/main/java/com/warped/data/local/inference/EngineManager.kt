@@ -122,6 +122,40 @@ class EngineManager @Inject constructor(
         switchLock.withLock { closeNowLocked() }
     }
 
+    /**
+     * Local API server gate (see `data/local/apiserver`). Dekker-style
+     * handshake with the in-app chat so the two never drive the single
+     * native conversation at once:
+     * - API side: set [apiGenerationActive] THEN check [generationsInFlight];
+     *   back off if an in-app turn is running ([tryBeginApiGeneration]).
+     * - In-app side: [beginGeneration] THEN check [isApiGenerationActive];
+     *   back off if an API turn holds the engine (LiteRTLmProvider).
+     * Both sides are sequentially-consistent atomics, so at least one of
+     * two racing turns observes the other (worst case both back off).
+     */
+    private val apiGenerationActive = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** True while an in-app (or API) native generation is running. */
+    fun isGenerating(): Boolean = generationsInFlight.get() > 0
+
+    /** True while the local API server holds the engine for a request. */
+    fun isApiGenerationActive(): Boolean = apiGenerationActive.get()
+
+    /** Takes the engine for one API request; false when busy (in-app turn or another API turn). */
+    fun tryBeginApiGeneration(): Boolean {
+        if (!apiGenerationActive.compareAndSet(false, true)) return false
+        if (generationsInFlight.get() > 0) {
+            apiGenerationActive.set(false)
+            return false
+        }
+        return true
+    }
+
+    /** Releases the engine taken by [tryBeginApiGeneration]. */
+    fun endApiGeneration() {
+        apiGenerationActive.set(false)
+    }
+
     /** ≤3 GB / Android Go device (see [LowRamDevice]). */
     fun isLowRamDevice(): Boolean = LowRamDevice.isLowRam(context)
 

@@ -19,6 +19,9 @@ class GenerationKeepAlive @Inject constructor(
 ) {
     private val active = AtomicInteger(0)
 
+    /** True while at least one in-app chat turn is running (read by the local API server). */
+    val isActive: Boolean get() = active.get() > 0
+
     fun begin() {
         if (active.incrementAndGet() == 1) {
             try {

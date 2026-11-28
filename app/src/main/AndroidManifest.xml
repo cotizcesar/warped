@@ -5,6 +5,8 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- Local API server (OpenAI-compatible endpoint for other apps); see LocalApiService. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- WR-05: RECORD_AUDIO implies a microphone hardware requirement at
@@ -100,6 +102,19 @@
             android:name=".data.local.generation.GenerationService"
             android:exported="false"
             android:foregroundServiceType="shortService" />
+
+        <!-- Local API server: serves the selected on-device model to other apps
+             over an OpenAI-compatible HTTP API (127.0.0.1 by default, opt-in LAN).
+             specialUse: no dedicated FGS type covers a user-started local
+             inference server (justification in LocalApiService KDoc). -->
+        <service
+            android:name=".data.local.apiserver.LocalApiService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-started local OpenAI-compatible inference server: lets other apps on the device (and, if the user opts in, the local network) run the on-device LLM the user selected. Runs only while the user keeps it on and stops from its notification." />
+        </service>
 
         <!-- WorkManager foreground service type for downloads (API 34+) -->
         <service

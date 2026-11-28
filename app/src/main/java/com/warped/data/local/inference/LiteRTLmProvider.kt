@@ -18,6 +18,7 @@ import com.warped.data.grounding.DuckDuckGoSearchRepository
 import com.warped.data.grounding.GroundingPrecedence
 import com.warped.data.grounding.MultiUrlFetcher
 import com.warped.data.grounding.WebPageFetcher
+import com.warped.data.local.apiserver.OpenAiProtocol
 import com.warped.data.local.preferences.AdvancedPreferences
 import com.warped.data.remote.provider.HistoryImageCarry
 import com.warped.data.repository.ModelAllowlistRepository
@@ -131,6 +132,10 @@ class LiteRTLmProvider @Inject constructor(
         const val IDENTITY_LINE =
             "You are Warped, a mobile AI assistant running locally. " +
                 "Always reply in the same language the user writes in."
+
+        /** In-app turn rejected because a Local API server request holds the engine. */
+        const val LOCAL_API_BUSY_MESSAGE =
+            "The on-device model is answering a Local API request. Try again in a moment."
 
         /** `ToolCompleted` transcript summary cap (≤200 chars, remote parity). */
         const val TRANSCRIPT_SUMMARY_MAX_CHARS = 200
@@ -275,7 +280,28 @@ class LiteRTLmProvider @Inject constructor(
         }.flowOn(Dispatchers.Default)
     }
 
+    /**
+     * Local API server coexistence: the whole turn (engine load, context
+     * window, conversation acquire, generation) is bracketed by the
+     * generation marker so the API gate in [EngineManager] sees it. An
+     * in-app turn that finds an API request holding the engine backs off
+     * with an error instead of resetting the API's native conversation
+     * mid-generation; API turns (historyKey prefix) pass straight through.
+     */
     private suspend fun FlowCollector<StreamToken>.chatInternal(request: ChatRequest) {
+        val isApiTurn = OpenAiProtocol.isApiHistoryKey(request.historyKey)
+        withGenerationMarker {
+            val apiHoldsEngine = !isApiTurn &&
+                runCatching { engineManager.isApiGenerationActive() }.getOrDefault(false)
+            if (apiHoldsEngine) {
+                emit(StreamToken.Error(LOCAL_API_BUSY_MESSAGE))
+            } else {
+                chatTurn(request)
+            }
+        }
+    }
+
+    private suspend fun FlowCollector<StreamToken>.chatTurn(request: ChatRequest) {
         // Step 1: Sanitize all messages
         val sanitizedMessages = request.messages.map { msg ->
             msg.copy(content = inputSanitizer.sanitize(msg.content))

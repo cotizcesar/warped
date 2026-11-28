@@ -51,6 +51,7 @@ import com.warped.ui.chat.components.openPlayStoreListing
 fun SettingsScreen(
     viewModel: SettingsViewModel = hiltViewModel(),
     backupViewModel: ChatBackupViewModel = hiltViewModel(),
+    localApiViewModel: LocalApiServerViewModel = hiltViewModel(),
     onOpenDrawer: () -> Unit = {},
     onNavigateToWizard: () -> Unit = {},
     onNavigateToPromptLab: () -> Unit = {},
@@ -95,7 +96,7 @@ fun SettingsScreen(
         snackbarHost = { SnackbarHost(snackbarHostState) }
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
-            GeneralTab(uiState, viewModel, backupState, backupViewModel, onNavigateToWizard, onNavigateToPromptLab, onNavigateToBenchmark, onNavigateToLibrary)
+            GeneralTab(uiState, viewModel, backupState, backupViewModel, localApiViewModel, onNavigateToWizard, onNavigateToPromptLab, onNavigateToBenchmark, onNavigateToLibrary)
         }
     }
 }
@@ -110,6 +111,7 @@ private fun GeneralTab(
     viewModel: SettingsViewModel,
     backupState: ChatBackupUiState,
     backupViewModel: ChatBackupViewModel,
+    localApiViewModel: LocalApiServerViewModel,
     onNavigateToWizard: () -> Unit,
     onNavigateToPromptLab: () -> Unit,
     onNavigateToBenchmark: () -> Unit,
@@ -366,6 +368,17 @@ private fun GeneralTab(
                 title = stringResource(R.string.library_title),
                 description = stringResource(R.string.library_settings_desc),
                 onClick = onNavigateToLibrary,
+            )
+        }
+        // Local API server: OpenAI-compatible endpoint for other apps.
+        item {
+            val localApiState by localApiViewModel.uiState.collectAsStateWithLifecycle()
+            LocalApiServerCard(
+                state = localApiState,
+                onEnabledChange = localApiViewModel::setEnabled,
+                onPortChange = localApiViewModel::setPortText,
+                onLanChange = localApiViewModel::setLanAccess,
+                onRegenerateKey = localApiViewModel::regenerateKey,
             )
         }
         // Tools: Prompt Lab + Benchmark (built screens that had no entry point).
