@@ -9,6 +9,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Sort
+import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Menu
@@ -32,6 +34,7 @@ import com.warped.R
 import com.warped.data.local.download.DownloadState
 import com.warped.data.local.inference.MemoryChecker
 import com.warped.domain.model.Endpoint
+import com.warped.data.local.storage.sortModelsBySize
 import com.warped.domain.model.LocalModel
 import com.warped.ui.endpoints.components.EndpointForm
 import com.warped.ui.components.ActiveDownloadContent
@@ -65,6 +68,13 @@ fun ModelsScreen(
         }
     }
 
+    LaunchedEffect(uiState.message) {
+        uiState.message?.let { msg ->
+            snackbarHostState.showSnackbar(message = msg, withDismissAction = true)
+            viewModel.clearMessage()
+        }
+    }
+
     LaunchedEffect(uiState.error) {
         uiState.error?.let { msg ->
             snackbarHostState.showSnackbar(message = msg, actionLabel = dismissLabel, withDismissAction = true)
@@ -72,10 +82,20 @@ fun ModelsScreen(
         }
     }
 
+    // SAF picker: .litertlm/.task have no registered MIME type, so the
+    // picker is opened on */* and the manager filters by file name.
     val filePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         uri?.let { viewModel.importModel(it) }
+    }
+    val launchImport = { filePickerLauncher.launch(arrayOf("*/*")) }
+
+    // Storage figures drift while the screen is away (downloads, chat
+    // cache writes) — re-measure on every return.
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
+        viewModel.refreshStorage()
+        onPauseOrDispose { }
     }
 
     if (showMemoryWarning != null) {
@@ -167,7 +187,7 @@ fun ModelsScreen(
                         }
                         HorizontalDivider()
                         TextButton(
-                            onClick = { showAddWizard = false; filePickerLauncher.launch(arrayOf("*/*")) },
+                            onClick = { showAddWizard = false; launchImport() },
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Icon(Icons.Filled.Storage, null, modifier = Modifier.size(20.dp))
@@ -202,13 +222,11 @@ fun ModelsScreen(
                 .padding(padding)
         ) {
             if (uiState.isImporting) {
-                LinearProgressIndicator(
-                    progress = { uiState.importProgress },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Text(
-                    stringResource(R.string.models_importing_fmt, (uiState.importProgress * 100).toInt()),
-                    modifier = Modifier.padding(16.dp)
+                ImportProgressRow(
+                    progress = uiState.importProgress,
+                    copiedBytes = uiState.importedBytes,
+                    totalBytes = uiState.importTotalBytes,
+                    onCancel = { viewModel.cancelImport() }
                 )
             }
 
@@ -246,7 +264,9 @@ fun ModelsScreen(
                     isFetchingModels = uiState.isFetchingEndpointModels,
                     onFetchModels = { viewModel.fetchEndpointModels() },
                 )
-            } else if (uiState.models.isEmpty() && uiState.endpoints.isEmpty() && !uiState.isImporting && uiState.activeDownloads.isEmpty()) {
+            } else if (uiState.models.isEmpty() && uiState.endpoints.isEmpty() && !uiState.isImporting &&
+                uiState.activeDownloads.isEmpty() && (uiState.storage?.partialCount ?: 0) == 0
+            ) {
                 Box(
                     modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center
@@ -267,6 +287,10 @@ fun ModelsScreen(
                                 onClick = onOpenHuggingFace,
                                 shape = MaterialTheme.shapes.small
                             ) { Text(stringResource(R.string.models_empty_download_cta)) }
+                            OutlinedButton(
+                                onClick = launchImport,
+                                shape = MaterialTheme.shapes.small
+                            ) { Text(stringResource(R.string.import_model_file)) }
                             OutlinedButton(
                                 onClick = { viewModel.showEndpointForm() },
                                 shape = MaterialTheme.shapes.small
@@ -300,17 +324,57 @@ fun ModelsScreen(
                             )
                         }
                     }
-                    item {
-                        Text(
-                            stringResource(R.string.local_models),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(top = 4.dp)
-                        )
+                    uiState.storage?.let { storage ->
+                        item(key = "storage") {
+                            ModelStorageCard(
+                                storage = storage,
+                                isBusy = uiState.isCleaningStorage || uiState.isImporting,
+                                onDeletePartials = { viewModel.deletePartialDownloads() },
+                                onClearCache = { viewModel.clearCompiledCache() }
+                            )
+                        }
                     }
-                    items(uiState.models, key = { "local-${it.id}" }) { model ->
+                    item(key = "local-header") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                stringResource(R.string.local_models),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (uiState.models.size > 1) {
+                                FilterChip(
+                                    selected = uiState.sortBySize,
+                                    onClick = { viewModel.toggleSortBySize() },
+                                    label = { Text(stringResource(R.string.storage_sort_by_size)) },
+                                    leadingIcon = {
+                                        Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    }
+                                )
+                            }
+                        }
+                    }
+                    item(key = "local-import") {
+                        OutlinedButton(
+                            onClick = launchImport,
+                            enabled = !uiState.isImporting,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = MaterialTheme.shapes.small
+                        ) {
+                            Icon(Icons.Filled.FileOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(R.string.import_model_file))
+                        }
+                    }
+                    val sizeByPath = uiState.storage?.sizeByPath.orEmpty()
+                    val shownModels = if (uiState.sortBySize) sortModelsBySize(uiState.models, sizeByPath) else uiState.models
+                    items(shownModels, key = { "local-${it.id}" }) { model ->
                         ModelCard(
                             model = model,
+                            displaySizeBytes = sizeByPath[model.filePath] ?: model.sizeBytes,
                             capabilities = viewModel.effectiveCapabilities(model),
                             onLoad = {
                                 if (viewModel.shouldWarnAboutMemory(model.sizeBytes)) {
@@ -351,6 +415,7 @@ fun ModelsScreen(
 @Composable
 fun ModelCard(
     model: LocalModel,
+    displaySizeBytes: Long = model.sizeBytes,
     capabilities: com.warped.domain.model.ModelCapabilities? = null,
     onLoad: () -> Unit,
     onDelete: () -> Unit
@@ -361,7 +426,7 @@ fun ModelCard(
         WarpedAlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
             title = { Text(stringResource(R.string.delete_model_title)) },
-            text = { Text(stringResource(R.string.delete_model_message, model.name, formatFileSize(model.sizeBytes))) },
+            text = { Text(stringResource(R.string.delete_model_message, model.name, formatFileSize(displaySizeBytes))) },
             confirmButton = {
                 TextButton(onClick = {
                     onDelete()
@@ -396,7 +461,7 @@ fun ModelCard(
             }
             Spacer(Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ModelMetaChip("${formatFileSize(model.sizeBytes)}")
+                ModelMetaChip(formatFileSize(displaySizeBytes))
                 if (model.quantization.isNotBlank() && model.quantization != "N/A") {
                     ModelMetaChip(model.quantization)
                 }

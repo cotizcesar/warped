@@ -102,6 +102,7 @@ class ModelActivationNewChatTest {
                 inputSanitizer = mockk(relaxed = true),
                 allowlist = mockk(relaxed = true),
                 chatRepository = chatRepository,
+                modelStorageManager = mockk(relaxed = true),
                 context = mockk(relaxed = true),
             )
             return viewModel

@@ -12,6 +12,7 @@ import androidx.work.WorkManager
 import com.warped.R
 import com.warped.data.local.db.dao.DownloadCheckpointDao
 import com.warped.data.local.db.entity.DownloadCheckpointEntity
+import com.warped.data.local.inference.IMPORT_TEMP_SUFFIX
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -281,6 +282,87 @@ class ModelDownloadManager @Inject constructor(
         _downloadStates.update { filterOutDeletedFile(it, fileName) }
     }
 
+    /**
+     * File names (bare, as stored under `filesDir/models`) of downloads that
+     * are still running or enqueued: the in-memory records plus, after a
+     * process death, any unfinished [ModelDownloadWorker] still known to
+     * WorkManager (its per-download tag is the `repo/file` model id).
+     * Paused downloads are cancelled work, so they are NOT active.
+     */
+    suspend fun activeDownloadFileNames(): Set<String> = withContext(Dispatchers.IO) {
+        val inMemory = _downloadStates.value.values
+            .filter { it.isDownloading }
+            .flatMap { listOf(it.fileName.substringAfterLast("/"), it.modelId.substringAfterLast("/")) }
+        val workerTag = ModelDownloadWorker::class.java.name
+        val fromWorkManager = try {
+            workManager.getWorkInfosByTag(workerTag).get()
+                .filter { !it.state.isFinished }
+                .flatMap { info -> info.tags.filter { it != workerTag }.map { it.substringAfterLast("/") } }
+        } catch (e: Exception) {
+            Timber.w(e, "ModelDownloadManager: WorkManager query failed")
+            emptyList()
+        }
+        (inMemory + fromWorkManager).filter { it.isNotBlank() }.toSet()
+    }
+
+    /**
+     * Partial downloads on disk: files in the models dir that are neither
+     * registered in the library ([registeredFilePaths]) nor being written
+     * by an active download. Covers paused downloads, interrupted
+     * downloads whose record was lost, and leftover import temp files.
+     */
+    suspend fun findPartialFiles(registeredFilePaths: Collection<String>): List<File> =
+        withContext(Dispatchers.IO) {
+            val files = modelsDir.listFiles()?.filter { it.isFile }.orEmpty()
+            val partialNames = detectPartialFiles(
+                fileNames = files.map { it.name },
+                registeredFileNames = registeredFilePaths.map { it.substringAfterLast("/") }.toSet(),
+                activeFileNames = activeDownloadFileNames(),
+            ).toSet()
+            files.filter { it.name in partialNames }
+        }
+
+    /**
+     * "Delete partial downloads": removes every partial file (see
+     * [findPartialFiles]), every resume checkpoint not owned by an active
+     * download, and the in-memory records of what was removed — so no
+     * ghost Paused card survives the cleanup.
+     */
+    suspend fun deletePartialDownloads(registeredFilePaths: Collection<String>): PartialCleanupResult =
+        withContext(Dispatchers.IO) {
+            val active = activeDownloadFileNames()
+            val registeredNames = registeredFilePaths.map { it.substringAfterLast("/") }.toSet()
+            val files = modelsDir.listFiles()?.filter { it.isFile }.orEmpty()
+            val partialNames = detectPartialFiles(files.map { it.name }, registeredNames, active).toSet()
+            var freed = 0L
+            var deletedFiles = 0
+            files.filter { it.name in partialNames }.forEach { file ->
+                val size = file.length()
+                if (file.delete()) {
+                    freed += size
+                    deletedFiles++
+                } else {
+                    Timber.w("ModelDownloadManager: could not delete partial file %s", file.name)
+                }
+            }
+            val orphanCheckpoints = checkpointDao.getAll().filter {
+                isOrphanCheckpoint(it.fileName, registeredNames, active)
+            }
+            orphanCheckpoints.forEach { checkpointDao.deleteCheckpoint(it.modelId) }
+            val forgotten = partialNames + orphanCheckpoints.map { it.fileName.substringAfterLast("/") }
+            _downloadStates.update { records ->
+                records.filterNot { (key, state) ->
+                    !state.isDownloading &&
+                        (key.substringAfterLast("/") in forgotten || state.fileName.substringAfterLast("/") in forgotten)
+                }
+            }
+            PartialCleanupResult(
+                filesDeleted = deletedFiles,
+                bytesFreed = freed,
+                checkpointsDeleted = orphanCheckpoints.size,
+            )
+        }
+
     fun getDownloadState(modelId: String): DownloadState {
         return _downloadStates.value[modelId] ?: DownloadState(modelId = modelId)
     }
@@ -421,3 +503,38 @@ internal fun filterOutDeletedFile(
     records.filterNot { (key, state) ->
         key.substringAfterLast("/") == fileName || state.fileName == fileName
     }
+
+/** Outcome of [ModelDownloadManager.deletePartialDownloads]. */
+data class PartialCleanupResult(
+    val filesDeleted: Int,
+    val bytesFreed: Long,
+    val checkpointsDeleted: Int,
+)
+
+/**
+ * Pure partial-file detection (JVM-testable): a file in the models dir is
+ * partial when it is not a registered library model and no active
+ * download is writing it. Hidden/system names (leading dot) are left
+ * alone; leftover import temp files ([IMPORT_TEMP_SUFFIX]) always count.
+ */
+internal fun detectPartialFiles(
+    fileNames: Collection<String>,
+    registeredFileNames: Set<String>,
+    activeFileNames: Set<String>,
+): List<String> = fileNames.filter { name ->
+    when {
+        name.isBlank() || name.startsWith(".") -> false
+        name.endsWith(IMPORT_TEMP_SUFFIX) -> true
+        else -> name !in registeredFileNames && name !in activeFileNames
+    }
+}
+
+/** A resume checkpoint is orphaned unless an active download or a library model owns its file. */
+internal fun isOrphanCheckpoint(
+    checkpointFileName: String,
+    registeredFileNames: Set<String>,
+    activeFileNames: Set<String>,
+): Boolean {
+    val name = checkpointFileName.substringAfterLast("/")
+    return name !in activeFileNames && name !in registeredFileNames
+}

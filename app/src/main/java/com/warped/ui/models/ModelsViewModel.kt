@@ -8,7 +8,10 @@ import com.warped.R
 import com.warped.data.local.download.DownloadState
 import com.warped.data.local.download.ModelDownloadManager
 import com.warped.data.local.inference.MemoryChecker
+import com.warped.data.local.inference.ImportFailure
+import com.warped.data.local.inference.ModelImportException
 import com.warped.data.local.inference.ModelImportManager
+import com.warped.data.local.storage.ModelStorageManager
 import com.warped.data.local.security.ApiKeyStore
 import com.warped.data.local.inference.InputSanitizer
 import com.warped.data.remote.provider.LMStudioProvider
@@ -28,7 +31,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 import javax.inject.Inject
@@ -47,6 +54,7 @@ class ModelsViewModel @Inject constructor(
     private val inputSanitizer: InputSanitizer,
     private val allowlist: ModelAllowlistRepository,
     private val chatRepository: ChatRepository,
+    private val modelStorageManager: ModelStorageManager,
     @param:ApplicationContext private val context: Context
 ) : ViewModel() {
 
@@ -82,6 +90,7 @@ class ModelsViewModel @Inject constructor(
         viewModelScope.launch(coroutineExceptionHandler) {
             localModelRepository.observeModels().collect { models ->
                 _uiState.update { it.copy(models = models) }
+                refreshStorage()
             }
         }
         viewModelScope.launch(coroutineExceptionHandler) {
@@ -100,19 +109,143 @@ class ModelsViewModel @Inject constructor(
                 _uiState.update { it.copy(activeDownloads = active) }
             }
         }
+        // Partial-download footprint changes as downloads start, pause or
+        // finish — re-measure on those transitions (not on every progress tick).
+        viewModelScope.launch(coroutineExceptionHandler) {
+            modelDownloadManager.downloadStates
+                .map { states -> states.mapValues { (_, s) -> s.isDownloading to s.isPaused } }
+                .distinctUntilChanged()
+                .collect { refreshStorage() }
+        }
+    }
+
+    private var importJob: Job? = null
+    private var storageJob: Job? = null
+
+    /** Re-measure models / free space / partials / compiled cache off the main thread. */
+    fun refreshStorage() {
+        storageJob?.cancel()
+        storageJob = viewModelScope.launch(coroutineExceptionHandler) {
+            try {
+                val snapshot = modelStorageManager.snapshot(_uiState.value.models)
+                _uiState.update { it.copy(storage = snapshot) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.w(e, "Models: storage snapshot failed")
+            }
+        }
+    }
+
+    fun toggleSortBySize() {
+        _uiState.update { it.copy(sortBySize = !it.sortBySize) }
+    }
+
+    fun deletePartialDownloads() {
+        if (_uiState.value.isImporting || _uiState.value.isCleaningStorage) return
+        viewModelScope.launch(coroutineExceptionHandler) {
+            _uiState.update { it.copy(isCleaningStorage = true) }
+            try {
+                val result = modelStorageManager.deletePartialDownloads(_uiState.value.models)
+                _uiState.update {
+                    it.copy(
+                        message = context.getString(
+                            R.string.storage_partials_deleted_fmt,
+                            result.filesDeleted,
+                            com.warped.ui.components.formatFileSize(result.bytesFreed)
+                        )
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(error = e.message) }
+            } finally {
+                _uiState.update { it.copy(isCleaningStorage = false) }
+                refreshStorage()
+            }
+        }
+    }
+
+    fun clearCompiledCache() {
+        if (_uiState.value.isCleaningStorage) return
+        viewModelScope.launch(coroutineExceptionHandler) {
+            _uiState.update { it.copy(isCleaningStorage = true) }
+            try {
+                modelStorageManager.clearCompiledCache()
+                _uiState.update { it.copy(message = context.getString(R.string.storage_cache_cleared)) }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(error = e.message) }
+            } finally {
+                _uiState.update { it.copy(isCleaningStorage = false) }
+                refreshStorage()
+            }
+        }
+    }
+
+    fun clearMessage() {
+        _uiState.update { it.copy(message = null) }
     }
 
     fun importModel(uri: Uri) {
-        viewModelScope.launch(coroutineExceptionHandler) {
-            _uiState.update { it.copy(isImporting = true, importProgress = 0f, error = null) }
-            val result = modelImportManager.importFromUri(uri) { progress ->
-                _uiState.update { it.copy(importProgress = progress) }
+        if (importJob?.isActive == true) return
+        importJob = viewModelScope.launch(coroutineExceptionHandler) {
+            _uiState.update {
+                it.copy(isImporting = true, importProgress = 0f, importedBytes = 0L, importTotalBytes = -1L, error = null)
             }
-            result.onSuccess {
-                _uiState.update { it.copy(isImporting = false, importProgress = 1f) }
-            }.onFailure { e ->
-                _uiState.update { it.copy(isImporting = false, error = e.message) }
+            try {
+                val result = modelImportManager.importFromUri(uri) { copied, total ->
+                    _uiState.update {
+                        it.copy(
+                            importedBytes = copied,
+                            importTotalBytes = total,
+                            importProgress = if (total > 0) (copied.toFloat() / total).coerceIn(0f, 1f) else 0f
+                        )
+                    }
+                }
+                result.onSuccess { model ->
+                    _uiState.update {
+                        it.copy(
+                            isImporting = false,
+                            importProgress = 1f,
+                            message = context.getString(R.string.import_done_fmt, model.name)
+                        )
+                    }
+                }.onFailure { e ->
+                    _uiState.update { it.copy(isImporting = false, error = importErrorMessage(e)) }
+                }
+            } finally {
+                // Cancellation lands here too: the manager already removed the partial copy.
+                _uiState.update { it.copy(isImporting = false) }
+                refreshStorage()
             }
+        }
+    }
+
+    /** Abort an in-flight import; the partial copy is deleted by the manager. */
+    fun cancelImport() {
+        importJob?.cancel()
+        importJob = null
+        _uiState.update { it.copy(isImporting = false, message = context.getString(R.string.import_cancelled)) }
+    }
+
+    private fun importErrorMessage(e: Throwable): String {
+        val failure = (e as? ModelImportException)?.failure
+            ?: return context.getString(R.string.import_err_copy_fmt, e.message.orEmpty())
+        return when (failure) {
+            ImportFailure.UnreadableSource -> context.getString(R.string.import_err_unreadable)
+            ImportFailure.EmptyFile -> context.getString(R.string.import_err_empty)
+            is ImportFailure.UnsupportedExtension ->
+                context.getString(R.string.import_err_extension_fmt, failure.fileName)
+            is ImportFailure.InsufficientSpace -> context.getString(
+                R.string.import_err_space_fmt,
+                com.warped.ui.components.formatFileSize(failure.requiredBytes),
+                com.warped.ui.components.formatFileSize(failure.availableBytes)
+            )
+            is ImportFailure.AlreadyImported ->
+                context.getString(R.string.import_err_already_fmt, failure.fileName)
+            is ImportFailure.FileExists ->
+                context.getString(R.string.import_err_exists_fmt, failure.fileName)
+            is ImportFailure.CopyFailed ->
+                context.getString(R.string.import_err_copy_fmt, failure.cause?.message.orEmpty())
         }
     }
 

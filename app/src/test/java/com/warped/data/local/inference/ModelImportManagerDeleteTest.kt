@@ -29,7 +29,7 @@ class ModelImportManagerDeleteTest {
 
     private fun manager(repository: LocalModelRepository): ModelImportManager {
         val context = mockk<Context>(relaxed = true)
-        return ModelImportManager(context, repository)
+        return ModelImportManager(context, repository, mockk(relaxed = true))
     }
 
     private fun modelAt(path: String, name: String = "test-model"): LocalModel =

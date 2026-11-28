@@ -1,6 +1,7 @@
 package com.warped.ui.models
 
 import com.warped.data.local.download.DownloadState
+import com.warped.data.local.storage.StorageSnapshot
 import com.warped.data.remote.dto.LmStudioModelData
 import com.warped.domain.model.LocalModel
 import com.warped.domain.model.Endpoint
@@ -11,6 +12,15 @@ data class ModelsUiState(
     val isLoading: Boolean = false,
     val isImporting: Boolean = false,
     val importProgress: Float = 0f,
+    val importedBytes: Long = 0L,
+    /** -1 when the picked file's size is unknown (indeterminate progress). */
+    val importTotalBytes: Long = -1L,
+    /** Null until the first storage measurement lands. */
+    val storage: StorageSnapshot? = null,
+    val sortBySize: Boolean = false,
+    val isCleaningStorage: Boolean = false,
+    /** One-shot informational snackbar copy (success/cancel), cleared once shown. */
+    val message: String? = null,
     val isEndpointFormVisible: Boolean = false,
     val isEditingEndpoint: Boolean = false,
     val editingEndpoint: Endpoint? = null,
