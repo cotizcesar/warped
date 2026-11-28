@@ -146,7 +146,7 @@ private fun ImagePreviewModal(
                     IconButton(onClick = onDismiss) {
                         Icon(
                             imageVector = Icons.Filled.Close,
-                            contentDescription = null,
+                            contentDescription = stringResource(R.string.cd_close),
                         )
                     }
                 }

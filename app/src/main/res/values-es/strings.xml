@@ -516,6 +516,11 @@
     <string name="restore_error_version">Este respaldo se creó con una versión más reciente de Warped. Actualiza la app e inténtalo de nuevo.</string>
     <string name="restore_error_too_large">Este respaldo es demasiado grande para importarlo en este dispositivo</string>
     <string name="restore_error_malformed">El archivo de respaldo está dañado o incompleto</string>
+    <string name="cd_connection_status_fmt">Estado de conexión: %1$s</string>
+    <string name="status_connected">conectado</string>
+    <string name="status_loading">cargando</string>
+    <string name="status_not_connected">sin conexión</string>
+    <string name="status_no_model">sin modelo seleccionado</string>
     <string name="settings_section_display">Pantalla</string>
     <string name="settings_code_theme">Tema de código</string>
     <string name="settings_code_theme_desc">Esquema de colores para los bloques de código en el chat</string>

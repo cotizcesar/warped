@@ -1367,9 +1367,18 @@ private fun InlineModelSelectorBar(
                         }
                         Spacer(Modifier.width(2.dp))
                     }
+                    // TalkBack announces the actual state, not just "status".
+                    val stateLabel = stringResource(
+                        when (trafficLight) {
+                            TrafficLightState.GREEN -> R.string.status_connected
+                            TrafficLightState.YELLOW -> R.string.status_loading
+                            TrafficLightState.RED -> R.string.status_not_connected
+                            TrafficLightState.GRAY -> R.string.status_no_model
+                        }
+                    )
                     Icon(
                         Icons.Filled.Circle,
-                        contentDescription = stringResource(R.string.cd_connection_status),
+                        contentDescription = stringResource(R.string.cd_connection_status_fmt, stateLabel),
                         tint = lightColor,
                         modifier = Modifier.size(10.dp)
                     )

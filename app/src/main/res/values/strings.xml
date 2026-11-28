@@ -511,6 +511,11 @@
     <string name="restore_error_version">This backup was made by a newer version of Warped. Update the app and try again.</string>
     <string name="restore_error_too_large">This backup is too large to import on this device</string>
     <string name="restore_error_malformed">The backup file is damaged or incomplete</string>
+    <string name="cd_connection_status_fmt">Connection status: %1$s</string>
+    <string name="status_connected">connected</string>
+    <string name="status_loading">loading</string>
+    <string name="status_not_connected">not connected</string>
+    <string name="status_no_model">no model selected</string>
     <string name="settings_section_display">Display</string>
     <string name="settings_code_theme">Code Theme</string>
     <string name="settings_code_theme_desc">Color scheme for code blocks in chat</string>
