@@ -668,6 +668,14 @@ class ChatViewModel @Inject constructor(
             // Phase 70 fix (WR-02): set immediately before runInference
             // collection; see the finally below.
             var consumed = false
+            // Streaming persistence: the in-progress answer is written to a
+            // draft row every few seconds and completed at Done, so a killed
+            // process or a Stop never loses what was already generated.
+            var draftRowId: Long? = null
+            var draftConversationId: Long? = null
+            var lastDraftSave = 0L
+            var latestVisibleContent = ""
+            var turnFinished = false
             // Foreground keep-alive (shortService) for the whole turn so a
             // backgrounded answer is not killed with the process.
             generationKeepAlive?.begin()
@@ -1210,6 +1218,14 @@ class ChatViewModel @Inject constructor(
                                 }
                                 tokenBuffer.clear()
                                 lastEmitTime = now
+                                latestVisibleContent = cleanContent
+                                if (now - lastDraftSave >= DRAFT_SAVE_INTERVAL_MS && cleanContent.isNotBlank()) {
+                                    lastDraftSave = now
+                                    draftConversationId = conversationId
+                                    draftRowId = runCatching {
+                                        chatRepository.upsertAssistantDraft(conversationId, draftRowId, cleanContent)
+                                    }.getOrNull()?.takeIf { it > 0 } ?: draftRowId
+                                }
                             }
                         }
                         // Quick-task (live-thinking): native thought deltas
@@ -1293,8 +1309,12 @@ class ChatViewModel @Inject constructor(
                                 // this turn never rewrites history), same
                                 // Snackbar, same post-restart preview.
                                 var turnPersisted = false
+                                turnFinished = true
                                 try {
-                                    if (allDetails.isNotEmpty()) {
+                                    val draft = draftRowId
+                                    if (draft != null) {
+                                        chatRepository.finalizeAssistantDraft(conversationId, draft, assistantMessage, allDetails)
+                                    } else if (allDetails.isNotEmpty()) {
                                         chatRepository.saveMessageWithSources(
                                             conversationId,
                                             assistantMessage,
@@ -1369,6 +1389,13 @@ class ChatViewModel @Inject constructor(
                             }
                         }
                         is StreamToken.Error -> {
+                            // An errored turn has no answer: drop its draft row
+                            // so the DB matches what the transcript shows.
+                            turnFinished = true
+                            draftRowId?.let { id ->
+                                runCatching { chatRepository.deleteAssistantDraft(id) }
+                                draftRowId = null
+                            }
                             updateTranscript {
                                 it.copy(
                                     error = ChatError.Network(token.message),
@@ -1411,6 +1438,32 @@ class ChatViewModel @Inject constructor(
                 updateInput { it.copy(isGenerating = false, toolCallActive = null) }
             } finally {
                 generationKeepAlive?.end()
+                // Stopped / cancelled mid-answer: keep what was generated —
+                // persisted (NonCancellable: we are in a cancelled coroutine)
+                // and shown in the transcript, instead of silently vanishing.
+                val partial = latestVisibleContent
+                val convId = draftConversationId
+                if (!turnFinished && partial.isNotBlank() && convId != null) {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                        val id = runCatching {
+                            chatRepository.upsertAssistantDraft(convId, draftRowId, partial)
+                        }.getOrNull()
+                        if (_transcript.value.conversationId == convId) {
+                            updateTranscript {
+                                it.copy(
+                                    messages = it.messages + ChatMessage(
+                                        id = id?.takeIf { v -> v > 0 }?.toString() ?: java.util.UUID.randomUUID().toString(),
+                                        role = Role.ASSISTANT,
+                                        content = partial,
+                                    ),
+                                    streamingContent = "",
+                                    streamingReasoning = "",
+                                    isStreaming = false,
+                                )
+                            }
+                        }
+                    }
+                }
                 // 46-01: clear the serving helper on turn end — but only if no newer
                 // turn has started since (stale-finally guard via turnId/seq).
                 if (turnId == generationSeq.get()) activeHelper = null
@@ -1905,6 +1958,58 @@ class ChatViewModel @Inject constructor(
 
     private val conversationDrafts = mutableMapOf<Long?, ChatDraft>()
 
+    /**
+     * Regenerate the last answer: drop the trailing assistant reply and its
+     * user turn (DB + transcript) and send that user text again. Text-only
+     * turns (attachments are not re-sent).
+     */
+    fun regenerateLastAnswer() {
+        if (_input.value.isGenerating) return
+        val messages = _transcript.value.messages
+        val lastUserIndex = messages.indexOfLast { it.role == Role.USER }
+        if (lastUserIndex < 0) return
+        val userText = messages[lastUserIndex].content
+        if (userText.isBlank()) return
+        truncateFrom(lastUserIndex)
+        sendMessage(userText)
+    }
+
+    /**
+     * Edit a user message: its text returns to the composer and the
+     * conversation is cut from that message on (no branches), so sending
+     * continues from the edited question.
+     */
+    fun editUserMessage(messageId: String) {
+        if (_input.value.isGenerating) return
+        val messages = _transcript.value.messages
+        val index = messages.indexOfFirst { it.id == messageId && it.role == Role.USER }
+        if (index < 0) return
+        val text = messages[index].content
+        truncateFrom(index)
+        updateInputTextExternal { it.copy(inputText = text) }
+    }
+
+    /**
+     * Removes messages[index..] from transcript and DB. DB rows are cut by
+     * creation time (in-session messages carry UUID ids, not row ids), and
+     * the history epoch bump makes the local engine rebuild its context.
+     */
+    private fun truncateFrom(index: Int) {
+        val removed = _transcript.value.messages.drop(index)
+        if (removed.isEmpty()) return
+        val conversationId = _transcript.value.conversationId
+        val fromMillis = removed.first().createdAt.toEpochMilli()
+        historyEpoch.incrementAndGet()
+        updateTranscript { it.copy(messages = it.messages.take(index), error = null) }
+        viewModelScope.launch(coroutineExceptionHandler) {
+            if (conversationId != null) {
+                runCatching { chatRepository.deleteMessagesFrom(conversationId, fromMillis) }
+                    .onFailure { Timber.w(it, "Chat: truncate failed") }
+            }
+            removed.mapNotNull { it.audioPath }.forEach { deleteVoiceClipFile(it) }
+        }
+    }
+
     /** Pending text shared in from another app (null when none / no inbox in tests). */
     val sharedText: kotlinx.coroutines.flow.StateFlow<String?> =
         sharedTextInbox?.pending ?: kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
@@ -1935,6 +2040,35 @@ class ChatViewModel @Inject constructor(
                 Timber.w(e, "Chat: system prompt save failed")
             }
         }
+    }
+
+    /**
+     * Quick parameter edit from the chat: applies to the next turn and, for a
+     * local model, persists on that model (same path as the Models screen).
+     */
+    fun saveActiveModelParameters(params: GenerationParameters) {
+        viewModelScope.launch(coroutineExceptionHandler) {
+            parameterStore.update(params)
+            updateConnection { it.copy(generationParameters = params) }
+            val path = activeModelSelection.localSelection.value.modelId ?: return@launch
+            runCatching {
+                localModelRepository.getByFilePath(path)?.let { localModelRepository.updateParameters(it.id, params) }
+            }.onFailure { Timber.w(it, "Chat: saving model parameters failed") }
+        }
+    }
+
+    /** User-saved personas (name → instructions). */
+    val savedPersonas: kotlinx.coroutines.flow.StateFlow<List<Pair<String, String>>> =
+        (runCatching { advancedPreferences.personas }.getOrNull() ?: kotlinx.coroutines.flow.flowOf(emptyList()))
+            .catch { emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    fun savePersona(name: String, prompt: String) {
+        viewModelScope.launch(coroutineExceptionHandler) { advancedPreferences.savePersona(name, prompt) }
+    }
+
+    fun deletePersona(name: String) {
+        viewModelScope.launch(coroutineExceptionHandler) { advancedPreferences.deletePersona(name) }
     }
 
     /** Id of the message being read aloud, or null. */
@@ -3761,6 +3895,8 @@ class ChatViewModel @Inject constructor(
     /** Bounded join window for a duplicate mount (slow mounts keep their lane). */
     private companion object {
         const val MOUNT_JOIN_TIMEOUT_MS = 30_000L
+        /** Streaming answers are checkpointed to Room at most this often. */
+        const val DRAFT_SAVE_INTERVAL_MS = 3_000L
     }
 
     private suspend fun mountBody(filePath: String) {

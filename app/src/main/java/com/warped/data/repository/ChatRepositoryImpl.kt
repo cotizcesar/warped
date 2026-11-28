@@ -82,6 +82,46 @@ class ChatRepositoryImpl @Inject constructor(
 
     override suspend fun findReusableEmptyConversation(): Long? = conversationDao.findEmptyUnboundId()
 
+    override suspend fun upsertAssistantDraft(conversationId: Long, rowId: Long?, content: String): Long {
+        return if (rowId == null || rowId <= 0) {
+            val id = messageDao.insert(
+                ChatMessage(role = com.warped.domain.model.Role.ASSISTANT, content = content).toEntity(conversationId)
+            )
+            conversationDao.updateTimestamp(conversationId, System.currentTimeMillis())
+            id
+        } else {
+            messageDao.updateContent(rowId, content)
+            rowId
+        }
+    }
+
+    override suspend fun finalizeAssistantDraft(
+        conversationId: Long,
+        rowId: Long,
+        message: ChatMessage,
+        sources: List<GroundedSource>,
+    ) {
+        val existing = messageDao.getById(rowId)
+        val entity = message.toEntity(conversationId).copy(
+            id = rowId,
+            createdAt = existing?.createdAt ?: message.toEntity(conversationId).createdAt,
+        )
+        messageDao.update(entity)
+        if (sources.isNotEmpty()) {
+            groundedSourceDao.deleteByMessage(rowId)
+            groundedSourceDao.insertAll(sources.mapIndexed { i, src -> src.toEntity(rowId, i) })
+        }
+        conversationDao.updateTimestamp(conversationId, System.currentTimeMillis())
+    }
+
+    override suspend fun deleteMessagesFrom(conversationId: Long, fromMillis: Long) {
+        messageDao.deleteFrom(conversationId, fromMillis)
+    }
+
+    override suspend fun deleteAssistantDraft(rowId: Long) {
+        messageDao.deleteById(rowId)
+    }
+
     override suspend fun setSystemPrompt(conversationId: Long, prompt: String?) {
         conversationDao.updateSystemPrompt(conversationId, prompt?.trim()?.takeIf { it.isNotEmpty() })
     }

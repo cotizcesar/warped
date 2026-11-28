@@ -28,7 +28,9 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.automirrored.filled.Notes
 import androidx.compose.material.icons.filled.Circle
 import androidx.compose.material.icons.filled.Close
@@ -111,6 +113,8 @@ fun ChatScreen(
     // only the input bar.
     val systemPrompt by viewModel.systemPrompt.collectAsStateWithLifecycle()
     var showSystemPromptDialog by remember { mutableStateOf(false) }
+    var showParamsDialog by remember { mutableStateOf(false) }
+    val savedPersonas by viewModel.savedPersonas.collectAsStateWithLifecycle()
     val speakingMessageId by viewModel.speakingMessageId.collectAsStateWithLifecycle()
     val transcript by viewModel.transcriptState.collectAsStateWithLifecycle()
     val input by viewModel.inputState.collectAsStateWithLifecycle()
@@ -676,10 +680,27 @@ fun ChatScreen(
                 onToggleThinking = { viewModel.toggleThinking() },
                 hasSystemPrompt = systemPrompt != null,
                 onEditSystemPrompt = { showSystemPromptDialog = true },
+                onEditParameters = if (selectedModelName != null) {
+                    { showParamsDialog = true }
+                } else null,
             )
+            if (showParamsDialog) {
+                com.warped.ui.components.ModelParamsDialog(
+                    title = stringResource(R.string.params_dialog_title_fmt, selectedModelName ?: ""),
+                    initial = connection.generationParameters,
+                    onDismiss = { showParamsDialog = false },
+                    onSave = {
+                        viewModel.saveActiveModelParameters(it)
+                        showParamsDialog = false
+                    },
+                )
+            }
             if (showSystemPromptDialog) {
                 SystemPromptDialog(
                     initial = systemPrompt.orEmpty(),
+                    savedPersonas = savedPersonas,
+                    onSavePersona = { name, prompt -> viewModel.savePersona(name, prompt) },
+                    onDeletePersona = { viewModel.deletePersona(it) },
                     onDismiss = { showSystemPromptDialog = false },
                     onSave = {
                         viewModel.setSystemPrompt(it)
@@ -753,6 +774,14 @@ fun ChatScreen(
                                     onSeekVoice = { viewModel.seekHistoryVoice(it) },
                                     isSpeaking = speakingMessageId == message.id,
                                     onToggleSpeak = { viewModel.toggleReadAloud(message.id, message.content) },
+                                    onRegenerate = if (!input.isGenerating && message.role == Role.ASSISTANT &&
+                                        message.id == transcript.messages.lastOrNull()?.id
+                                    ) {
+                                        { viewModel.regenerateLastAnswer() }
+                                    } else null,
+                                    onEdit = if (!input.isGenerating && message.role == Role.USER) {
+                                        { viewModel.editUserMessage(message.id) }
+                                    } else null,
                                 )
                             }
                             if (showStreamingBubble) {
@@ -844,6 +873,13 @@ fun ChatScreen(
                         probingModelName = connection.selectedRemoteModelId.orEmpty(),
                     )
                     TurnStatusRow(status = turnStatus)
+                    if (connection.selectedLocalModelId != null) {
+                        ContextUsageBar(
+                            messages = transcript.messages,
+                            contextSize = connection.generationParameters.contextSize,
+                            maxTokens = connection.generationParameters.maxTokens,
+                        )
+                    }
                     // Phase 68 (VMSG-02): the draft card sends voice + caption
                     // through the same route as the input-row send (a kept clip
                     // always takes the transcode-and-send path).
@@ -946,7 +982,7 @@ fun ChatScreen(
                         }
                     }
                 ) {
-                    Text(connection.modelLoadError ?: "")
+                    Text(connection.modelLoadError?.let { ErrorLocalizer.localized(it) } ?: "")
                 }
             }
 
@@ -957,14 +993,14 @@ fun ChatScreen(
                 ) {
                     Text(
                         when (val error = transcript.error) {
-                            is ChatError.Network -> error.message
-                            is ChatError.Server -> error.message
-                            is ChatError.Auth -> error.message
+                            is ChatError.Network -> ErrorLocalizer.localized(error.message)
+                            is ChatError.Server -> ErrorLocalizer.localized(error.message)
+                            is ChatError.Auth -> ErrorLocalizer.localized(error.message)
                             is ChatError.NoModelSelected -> stringResource(R.string.no_model_selected)
                             is ChatError.DownloadModelFirst -> stringResource(R.string.download_model_first)
                             is ChatError.ConnectionLost -> stringResource(R.string.connection_lost)
                             is ChatError.ModelUnavailable -> stringResource(R.string.error_model_unavailable)
-                            is ChatError.Unknown -> error.message
+                            is ChatError.Unknown -> ErrorLocalizer.localized(error.message)
                             null -> ""
                         }
                     )
@@ -1211,6 +1247,7 @@ private fun InlineModelSelectorBar(
     onToggleThinking: () -> Unit = {},
     hasSystemPrompt: Boolean = false,
     onEditSystemPrompt: (() -> Unit)? = null,
+    onEditParameters: (() -> Unit)? = null,
 ) {
     val pillColor = if (isLocal) WarpedTheme.extendedColors.success else MaterialTheme.colorScheme.tertiary
     val pillText = if (isLocal) "Local" else "Net"
@@ -1268,6 +1305,16 @@ private fun InlineModelSelectorBar(
                         modifier = Modifier.weight(1f)
                     )
                     Spacer(Modifier.width(8.dp))
+                    if (onEditParameters != null) {
+                        IconButton(onClick = onEditParameters, modifier = Modifier.size(40.dp)) {
+                            Icon(
+                                Icons.Filled.Tune,
+                                contentDescription = stringResource(R.string.cd_model_parameters),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                    }
                     if (onEditSystemPrompt != null) {
                         IconButton(onClick = onEditSystemPrompt, modifier = Modifier.size(40.dp)) {
                             Icon(
@@ -1381,21 +1428,65 @@ private fun TurnStatusRow(status: TurnStatus?) {
     Spacer(Modifier.height(8.dp))
 }
 
-/** Per-chat instructions (system prompt), M3 dialog. Blank clears it. */
+/** Per-chat instructions (system prompt) with personas, M3 dialog. Blank clears it. */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-private fun SystemPromptDialog(initial: String, onDismiss: () -> Unit, onSave: (String) -> Unit) {
+private fun SystemPromptDialog(
+    initial: String,
+    savedPersonas: List<Pair<String, String>>,
+    onSavePersona: (String, String) -> Unit,
+    onDeletePersona: (String) -> Unit,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit,
+) {
     var text by remember { mutableStateOf(initial) }
+    var naming by remember { mutableStateOf(false) }
+    var personaName by remember { mutableStateOf("") }
+    val builtIns = listOf(
+        stringResource(R.string.persona_tutor) to stringResource(R.string.persona_tutor_prompt),
+        stringResource(R.string.persona_coder) to stringResource(R.string.persona_coder_prompt),
+        stringResource(R.string.persona_translator) to stringResource(R.string.persona_translator_prompt),
+        stringResource(R.string.persona_summarizer) to stringResource(R.string.persona_summarizer_prompt),
+        stringResource(R.string.persona_writer) to stringResource(R.string.persona_writer_prompt),
+        stringResource(R.string.persona_concise) to stringResource(R.string.persona_concise_prompt),
+    )
     androidx.compose.material3.AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.system_prompt_title)) },
         text = {
-            Column {
+            Column(modifier = Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState())) {
                 Text(
                     stringResource(R.string.system_prompt_desc),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(8.dp))
+                Text(stringResource(R.string.personas_title), style = MaterialTheme.typography.labelLarge)
+                androidx.compose.foundation.layout.FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    builtIns.forEach { (name, prompt) ->
+                        androidx.compose.material3.SuggestionChip(
+                            onClick = { text = prompt },
+                            label = { Text(name) },
+                        )
+                    }
+                    savedPersonas.forEach { (name, prompt) ->
+                        androidx.compose.material3.InputChip(
+                            selected = text == prompt,
+                            onClick = { text = prompt },
+                            label = { Text(name) },
+                            trailingIcon = {
+                                Icon(
+                                    Icons.Filled.Close,
+                                    contentDescription = stringResource(R.string.cd_delete_persona),
+                                    modifier = Modifier.size(16.dp).clickable { onDeletePersona(name) }
+                                )
+                            },
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
                 androidx.compose.material3.OutlinedTextField(
                     value = text,
                     onValueChange = { text = it },
@@ -1404,6 +1495,28 @@ private fun SystemPromptDialog(initial: String, onDismiss: () -> Unit, onSave: (
                     maxLines = 8,
                     modifier = Modifier.fillMaxWidth()
                 )
+                if (naming) {
+                    Spacer(Modifier.height(8.dp))
+                    androidx.compose.material3.OutlinedTextField(
+                        value = personaName,
+                        onValueChange = { personaName = it.take(40) },
+                        singleLine = true,
+                        label = { Text(stringResource(R.string.persona_name)) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    androidx.compose.material3.TextButton(
+                        enabled = personaName.isNotBlank() && text.isNotBlank(),
+                        onClick = {
+                            onSavePersona(personaName, text)
+                            naming = false
+                            personaName = ""
+                        }
+                    ) { Text(stringResource(R.string.persona_save_confirm)) }
+                } else if (text.isNotBlank()) {
+                    androidx.compose.material3.TextButton(onClick = { naming = true }) {
+                        Text(stringResource(R.string.persona_save))
+                    }
+                }
             }
         },
         confirmButton = {
@@ -1413,4 +1526,43 @@ private fun SystemPromptDialog(initial: String, onDismiss: () -> Unit, onSave: (
             androidx.compose.material3.TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
         },
     )
+}
+
+/**
+ * Context meter for local chats: appears past 50% of the engine's input
+ * budget (same estimate as ContextWindow, low-RAM cap included) and warns
+ * before the sliding window starts dropping the oldest messages.
+ */
+@Composable
+private fun ContextUsageBar(
+    messages: List<com.warped.domain.model.ChatMessage>,
+    contextSize: Int,
+    maxTokens: Int,
+) {
+    val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    val lowRam = remember { com.warped.data.local.inference.LowRamDevice.isLowRam(appContext) }
+    val usage = remember(messages, contextSize, maxTokens, lowRam) {
+        val ctx = if (lowRam) minOf(contextSize, com.warped.data.local.inference.LowRamDevice.LOW_RAM_MAX_NUM_TOKENS) else contextSize
+        val budget = com.warped.domain.model.ContextWindow.inputBudget(ctx, maxTokens)
+        (com.warped.domain.model.ContextWindow.estimateTokens(messages).toFloat() / budget).coerceIn(0f, 1f)
+    }
+    if (usage < 0.5f) return
+    val nearLimit = usage >= com.warped.domain.model.ContextWindow.HIGH_WATER.toFloat()
+    val color = if (nearLimit) WarpedTheme.extendedColors.warning else MaterialTheme.colorScheme.primary
+    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp)) {
+        androidx.compose.material3.LinearProgressIndicator(
+            progress = { usage },
+            color = color,
+            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+            modifier = Modifier.fillMaxWidth().height(3.dp),
+        )
+        Text(
+            text = stringResource(
+                if (nearLimit) R.string.context_usage_near_limit else R.string.context_usage,
+                (usage * 100).toInt()
+            ),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
 }

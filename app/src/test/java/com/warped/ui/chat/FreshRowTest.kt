@@ -253,4 +253,61 @@ class FreshRowTest {
             )
         }
     }
+
+    private fun conversationWithTurn(f: Fixture) {
+        coEvery { f.chatRepository.loadConversation(11) } returns (
+            Conversation(
+                id = 11,
+                title = "chat",
+                providerType = ProviderType.LITE_RT_LM,
+                endpointId = 0,
+                modelId = null,
+                createdAt = java.time.Instant.EPOCH,
+                updatedAt = java.time.Instant.EPOCH,
+            ) to listOf(
+                com.warped.domain.model.ChatMessage(
+                    id = "5", role = com.warped.domain.model.Role.USER, content = "hola",
+                    createdAt = java.time.Instant.ofEpochMilli(1_000),
+                ),
+                com.warped.domain.model.ChatMessage(
+                    id = "6", role = com.warped.domain.model.Role.ASSISTANT, content = "respuesta",
+                    createdAt = java.time.Instant.ofEpochMilli(2_000),
+                ),
+            )
+            )
+    }
+
+    @Test
+    fun `editing a user message returns its text and cuts the conversation from it`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val f = build(modelPath = null)
+        conversationWithTurn(f)
+        runCurrent()
+        f.vm.selectConversation(11)
+        advanceUntilIdle()
+
+        f.vm.editUserMessage("5")
+        advanceUntilIdle()
+
+        assertThat(f.vm.transcriptState.value.messages).isEmpty()
+        assertThat(f.vm.inputState.value.inputText).isEqualTo("hola")
+        coVerify { f.chatRepository.deleteMessagesFrom(11, 1_000) }
+    }
+
+    @Test
+    fun `regenerate drops the last turn and re-sends the user text`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val f = build(modelPath = null)
+        conversationWithTurn(f)
+        runCurrent()
+        f.vm.selectConversation(11)
+        advanceUntilIdle()
+
+        f.vm.regenerateLastAnswer()
+        advanceUntilIdle()
+
+        coVerify { f.chatRepository.deleteMessagesFrom(11, 1_000) }
+        // The old assistant reply is gone from the transcript.
+        assertThat(f.vm.transcriptState.value.messages.none { it.id == "6" }).isTrue()
+    }
 }

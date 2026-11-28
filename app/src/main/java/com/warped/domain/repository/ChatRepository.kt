@@ -21,6 +21,27 @@ interface ChatRepository {
     /** 2026-10-04 title-heal: raw title read (no message load). */
     suspend fun getConversationTitle(conversationId: Long): String?
 
+    /**
+     * Streaming persistence: insert (rowId == null) or update the text of the
+     * in-progress assistant row, so an answer survives process death.
+     * Returns the row id (or -1 when unsupported, e.g. test fakes).
+     */
+    suspend fun upsertAssistantDraft(conversationId: Long, rowId: Long?, content: String): Long = -1L
+
+    /** Completes a draft row with the final message (and its sources). */
+    suspend fun finalizeAssistantDraft(
+        conversationId: Long,
+        rowId: Long,
+        message: ChatMessage,
+        sources: List<GroundedSource>,
+    ) = Unit
+
+    /** Deletes every message of [conversationId] created at/after [fromMillis]. */
+    suspend fun deleteMessagesFrom(conversationId: Long, fromMillis: Long) = Unit
+
+    /** Removes a draft row (turn ended in error). */
+    suspend fun deleteAssistantDraft(rowId: Long) = Unit
+
     /** Per-chat system prompt (null/blank = none). Defaults keep fakes compiling. */
     suspend fun setSystemPrompt(conversationId: Long, prompt: String?) = Unit
 

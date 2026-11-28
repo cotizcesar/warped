@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
+import kotlinx.serialization.builtins.serializer
 import timber.log.Timber
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -34,6 +35,7 @@ class AdvancedPreferences @Inject constructor(
         val KEY_WEB_GROUNDING = booleanPreferencesKey("web_grounding_enabled")
         val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
         val KEY_DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
+        val KEY_PERSONAS = stringPreferencesKey("personas_json")
         const val DEFAULT_CACHE_MAX_SIZE_BYTES: Long = 500L * 1024L * 1024L
         const val MIN_CACHE_MAX_SIZE_BYTES: Long = 50L * 1024L * 1024L
     }
@@ -149,4 +151,41 @@ class AdvancedPreferences @Inject constructor(
             prefs[KEY_DYNAMIC_COLOR] = enabled
         }
     }
+
+    /** User personas (name → system prompt), stored as a small JSON object. */
+    val personas: Flow<List<Pair<String, String>>> = context.advancedPreferencesStore.data.map { prefs ->
+        decodePersonas(prefs[KEY_PERSONAS])
+    }.distinctUntilChanged()
+
+    suspend fun savePersona(name: String, prompt: String) {
+        val cleanName = name.trim().take(40)
+        val cleanPrompt = prompt.trim().take(4_000)
+        if (cleanName.isEmpty() || cleanPrompt.isEmpty()) return
+        context.advancedPreferencesStore.edit { prefs ->
+            val current = decodePersonas(prefs[KEY_PERSONAS]).filter { it.first != cleanName }
+            prefs[KEY_PERSONAS] = encodePersonas((current + (cleanName to cleanPrompt)).takeLast(30))
+        }
+    }
+
+    suspend fun deletePersona(name: String) {
+        context.advancedPreferencesStore.edit { prefs ->
+            prefs[KEY_PERSONAS] = encodePersonas(decodePersonas(prefs[KEY_PERSONAS]).filter { it.first != name })
+        }
+    }
+}
+
+private val personaSerializer =
+    kotlinx.serialization.builtins.ListSerializer(
+        kotlinx.serialization.builtins.ListSerializer(String.serializer())
+    )
+
+internal fun encodePersonas(list: List<Pair<String, String>>): String =
+    kotlinx.serialization.json.Json.encodeToString(personaSerializer, list.map { listOf(it.first, it.second) })
+
+internal fun decodePersonas(raw: String?): List<Pair<String, String>> {
+    if (raw.isNullOrBlank()) return emptyList()
+    return runCatching {
+        val rows: List<List<String>> = kotlinx.serialization.json.Json.decodeFromString(personaSerializer, raw)
+        rows.mapNotNull { row -> if (row.size == 2) row[0] to row[1] else null }
+    }.getOrDefault(emptyList())
 }

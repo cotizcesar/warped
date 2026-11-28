@@ -25,6 +25,14 @@ interface MessageDao {
     @Update
     suspend fun update(message: MessageEntity)
 
+    /** Regenerate/edit: cut the conversation from a point in time on. */
+    @Query("DELETE FROM messages WHERE conversation_id = :conversationId AND created_at >= :fromMillis")
+    suspend fun deleteFrom(conversationId: Long, fromMillis: Long)
+
+    /** Streaming draft: rewrite only the text of an in-progress assistant row. */
+    @Query("UPDATE messages SET content = :content WHERE id = :id")
+    suspend fun updateContent(id: Long, content: String)
+
     @Query("DELETE FROM messages WHERE conversation_id = :conversationId")
     suspend fun deleteByConversation(conversationId: Long)
 

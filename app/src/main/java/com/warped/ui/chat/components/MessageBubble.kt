@@ -29,6 +29,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Pause
@@ -103,6 +105,9 @@ fun MessageBubble(
     // Read-aloud (system TTS). Defaults keep previews/other callers unchanged.
     isSpeaking: Boolean = false,
     onToggleSpeak: (() -> Unit)? = null,
+    // Regenerate (last assistant reply) / edit (user message). Null = hidden.
+    onRegenerate: (() -> Unit)? = null,
+    onEdit: (() -> Unit)? = null,
 ) {
     val isUser = message.role == Role.USER
     // Phase 49 (DEL-01): persisted tool rows render as collapsed transcript
@@ -483,10 +488,31 @@ fun MessageBubble(
             )
         }
 
-        // Stats + read-aloud below the bubble
+        // Edit (user turns)
+        if (isUser && onEdit != null && !isStreaming) {
+            androidx.compose.material3.IconButton(onClick = onEdit, modifier = Modifier.size(32.dp)) {
+                androidx.compose.material3.Icon(
+                    androidx.compose.material.icons.Icons.Filled.Edit,
+                    contentDescription = androidx.compose.ui.res.stringResource(com.warped.R.string.cd_edit_message),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+        // Stats + read-aloud + regenerate below the bubble
         val canSpeak = !isUser && !isStreaming && onToggleSpeak != null && message.content.isNotBlank()
-        if (!isUser && (!message.stats.isNullOrBlank() || canSpeak)) {
+        if (!isUser && (!message.stats.isNullOrBlank() || canSpeak || onRegenerate != null)) {
             androidx.compose.foundation.layout.Row(verticalAlignment = Alignment.CenterVertically) {
+                if (onRegenerate != null && !isStreaming) {
+                    androidx.compose.material3.IconButton(onClick = onRegenerate, modifier = Modifier.size(32.dp)) {
+                        androidx.compose.material3.Icon(
+                            androidx.compose.material.icons.Icons.Filled.Refresh,
+                            contentDescription = androidx.compose.ui.res.stringResource(com.warped.R.string.cd_regenerate),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
                 if (canSpeak) {
                     androidx.compose.material3.IconButton(
                         onClick = { onToggleSpeak?.invoke() },
