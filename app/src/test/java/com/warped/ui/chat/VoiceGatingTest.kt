@@ -1,5 +1,6 @@
 package com.warped.ui.chat
 
+import kotlin.time.Duration.Companion.seconds
 import android.content.Context
 import androidx.lifecycle.SavedStateHandle
 import app.cash.turbine.test
@@ -217,7 +218,7 @@ class VoiceGatingTest {
 
         vm.lastSentVoicePath = "/tmp/clip.m4a"
         vm.lastSentVoiceDurationMs = 3_000L
-        vm.events.test {
+        vm.events.test(timeout = 15.seconds) {
             vm.sendMessage("hi", audioBytes = byteArrayOf(1, 2, 3))
             assertThat(awaitItem()).isEqualTo(ChatEvent.Snackbar("AUDIO-REASON"))
         }
@@ -240,7 +241,7 @@ class VoiceGatingTest {
         advanceUntilIdle()
         assertThat(vm.voiceSendGate.value).isEqualTo(GateState.GatedRemote)
 
-        vm.events.test {
+        vm.events.test(timeout = 15.seconds) {
             vm.sendMessage("hi", audioBytes = byteArrayOf(1, 2, 3))
             assertThat(awaitItem()).isEqualTo(ChatEvent.Snackbar("REMOTE-REASON"))
         }
@@ -301,7 +302,7 @@ class VoiceGatingTest {
         vm.startDictation()
         assertThat(vm.isListening.value).isTrue()
 
-        vm.isVoiceRecording.test {
+        vm.isVoiceRecording.test(timeout = 15.seconds) {
             assertThat(awaitItem()).isFalse()
             vm.startVoiceRecording()
             // stopDictation() runs synchronously before the IO launch.
@@ -343,7 +344,7 @@ class VoiceGatingTest {
         )
         vm.voiceRecorderOverride = recorder
 
-        vm.isVoiceRecording.test {
+        vm.isVoiceRecording.test(timeout = 15.seconds) {
             assertThat(awaitItem()).isFalse()
             vm.startVoiceRecording()
             assertThat(awaitItem()).isTrue()

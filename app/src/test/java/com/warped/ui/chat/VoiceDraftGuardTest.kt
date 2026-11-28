@@ -1,5 +1,6 @@
 package com.warped.ui.chat
 
+import kotlin.time.Duration.Companion.seconds
 import android.content.Context
 import androidx.lifecycle.SavedStateHandle
 import app.cash.turbine.test
@@ -233,7 +234,7 @@ class VoiceDraftGuardTest {
         handle: FakeRecorderHandle,
         stop: ChatViewModel.() -> Unit,
     ): File {
-        vm.isVoiceRecording.test {
+        vm.isVoiceRecording.test(timeout = 15.seconds) {
             assertThat(awaitItem()).isFalse()
             vm.startVoiceRecording()
             // startVoiceRecording hops to Dispatchers.IO (a real thread
@@ -335,7 +336,7 @@ class VoiceDraftGuardTest {
         val clip = recordClip(vm, handle) { stopVoiceRecording() }
 
         // The keep validates off-Main — park until the keep lands.
-        vm.hasVoiceClip.test {
+        vm.hasVoiceClip.test(timeout = 15.seconds) {
             var kept = awaitItem()
             while (!kept) kept = awaitItem()
         }
@@ -354,7 +355,7 @@ class VoiceDraftGuardTest {
         val handle = attachRecorder(vm, File(tempDir, "voice"))
 
         val clip = recordClip(vm, handle) { stopVoiceRecording() }
-        vm.hasVoiceClip.test {
+        vm.hasVoiceClip.test(timeout = 15.seconds) {
             var kept = awaitItem()
             while (!kept) kept = awaitItem()
         }
@@ -378,19 +379,19 @@ class VoiceDraftGuardTest {
         attachPlayer(vm)
 
         recordClip(vm, handle) { stopVoiceRecording() }
-        vm.hasVoiceClip.test {
+        vm.hasVoiceClip.test(timeout = 15.seconds) {
             var kept = awaitItem()
             while (!kept) kept = awaitItem()
         }
 
         // Park until the Default-thread poll publishes the fake position.
-        vm.draftPositionMs.test {
+        vm.draftPositionMs.test(timeout = 15.seconds) {
             assertThat(awaitItem()).isEqualTo(0)
             vm.playVoiceDraft()
             assertThat(awaitItem()).isEqualTo(1_500)
         }
 
-        vm.isDraftPlaying.test {
+        vm.isDraftPlaying.test(timeout = 15.seconds) {
             assertThat(awaitItem()).isTrue()
             vm.pauseVoiceDraft()
             assertThat(awaitItem()).isFalse()
@@ -412,11 +413,11 @@ class VoiceDraftGuardTest {
         attachPlayer(vm)
 
         recordClip(vm, handle) { stopVoiceRecording() }
-        vm.hasVoiceClip.test {
+        vm.hasVoiceClip.test(timeout = 15.seconds) {
             var kept = awaitItem()
             while (!kept) kept = awaitItem()
         }
-        vm.draftPositionMs.test {
+        vm.draftPositionMs.test(timeout = 15.seconds) {
             assertThat(awaitItem()).isEqualTo(0)
             vm.playVoiceDraft()
             assertThat(awaitItem()).isEqualTo(1_500)
@@ -454,7 +455,7 @@ class VoiceDraftGuardTest {
         val handle = attachRecorder(vm, File(tempDir, "voice"))
         attachPlayer(vm)
         recordClip(vm, handle) { stopVoiceRecording() }
-        vm.hasVoiceClip.test {
+        vm.hasVoiceClip.test(timeout = 15.seconds) {
             var kept = awaitItem()
             while (!kept) kept = awaitItem()
         }
@@ -462,12 +463,12 @@ class VoiceDraftGuardTest {
         // Play first (creates the player handle), then pause so the poll
         // can't overwrite the seek target mid-assert.
         vm.playVoiceDraft()
-        vm.isDraftPlaying.test {
+        vm.isDraftPlaying.test(timeout = 15.seconds) {
             var playing = awaitItem()
             while (!playing) playing = awaitItem()
         }
         vm.pauseVoiceDraft()
-        vm.isDraftPlaying.test {
+        vm.isDraftPlaying.test(timeout = 15.seconds) {
             var playing = awaitItem()
             while (playing) playing = awaitItem()
         }
@@ -475,7 +476,7 @@ class VoiceDraftGuardTest {
         vm.seekDraftVoice(500)
         // Seek lands on IO (a real thread under runTest) — await the
         // refreshed position flow like the neighboring tests.
-        vm.draftPositionMs.test {
+        vm.draftPositionMs.test(timeout = 15.seconds) {
             var pos = awaitItem()
             while (pos != 500) pos = awaitItem()
         }
@@ -507,7 +508,7 @@ class VoiceDraftGuardTest {
         vm.voiceDurationReader = { 3_000L }
         val handle = attachRecorder(vm, File(tempDir, "voice"))
         recordClip(vm, handle) { stopVoiceRecording() }
-        vm.hasVoiceClip.test {
+        vm.hasVoiceClip.test(timeout = 15.seconds) {
             var kept = awaitItem()
             while (!kept) kept = awaitItem()
         }

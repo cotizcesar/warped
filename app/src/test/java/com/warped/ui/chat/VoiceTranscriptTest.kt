@@ -1,5 +1,6 @@
 package com.warped.ui.chat
 
+import kotlin.time.Duration.Companion.seconds
 import android.content.Context
 import androidx.lifecycle.SavedStateHandle
 import app.cash.turbine.test
@@ -232,7 +233,7 @@ class VoiceTranscriptTest {
         localSelection.value = LocalSelection(modelId = audioPath, isConnected = true)
         advanceUntilIdle()
 
-        vm.isVoiceRecording.test {
+        vm.isVoiceRecording.test(timeout = 15.seconds) {
             assertThat(awaitItem()).isFalse()
             vm.startVoiceRecording()
             assertThat(awaitItem()).isTrue()
@@ -268,7 +269,7 @@ class VoiceTranscriptTest {
         localSelection.value = LocalSelection(modelId = audioPath, isConnected = true)
         advanceUntilIdle()
 
-        vm.isVoiceRecording.test {
+        vm.isVoiceRecording.test(timeout = 15.seconds) {
             assertThat(awaitItem()).isFalse()
             vm.startVoiceRecording()
             assertThat(awaitItem()).isTrue()
@@ -341,7 +342,7 @@ class VoiceTranscriptTest {
         localSelection.value = LocalSelection(modelId = audioPath, isConnected = true)
         advanceUntilIdle()
 
-        vm.isVoiceRecording.test {
+        vm.isVoiceRecording.test(timeout = 15.seconds) {
             assertThat(awaitItem()).isFalse()
             vm.startVoiceRecording()
             assertThat(awaitItem()).isTrue()

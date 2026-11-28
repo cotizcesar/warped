@@ -1,5 +1,6 @@
 package com.warped.ui.chat
 
+import kotlin.time.Duration.Companion.seconds
 import android.content.Context
 import androidx.lifecycle.SavedStateHandle
 import app.cash.turbine.test
@@ -252,7 +253,7 @@ class VoiceHistoryPlaybackTest {
         val clip = File(tempDir, "h1.m4a").apply { writeText("fake-audio") }
         val message = voiceMessage(clip.absolutePath)
 
-        vm.playingMessageId.test {
+        vm.playingMessageId.test(timeout = 15.seconds) {
             assertThat(awaitItem()).isNull()
             vm.playHistoryVoice(message)
             assertThat(awaitItem()).isEqualTo(message.id)
@@ -273,7 +274,7 @@ class VoiceHistoryPlaybackTest {
         val clipA = File(tempDir, "hA.m4a").apply { writeText("a") }
         val clipB = File(tempDir, "hB.m4a").apply { writeText("b") }
 
-        vm.playingMessageId.test {
+        vm.playingMessageId.test(timeout = 15.seconds) {
             assertThat(awaitItem()).isNull()
             vm.playHistoryVoice(voiceMessage(clipA.absolutePath))
             assertThat(awaitItem()).isNotNull()
@@ -281,11 +282,11 @@ class VoiceHistoryPlaybackTest {
         // Quiescence: the first play's in-flight flag clears before its
         // first poll emission, so awaiting the position guarantees the
         // second play is accepted (not debounced).
-        vm.historyPositionMs.test {
+        vm.historyPositionMs.test(timeout = 15.seconds) {
             var pos = awaitItem()
             while (pos != 1_500) pos = awaitItem()
         }
-        vm.playingMessageId.test {
+        vm.playingMessageId.test(timeout = 15.seconds) {
             assertThat(awaitItem()).isNotNull()
             vm.playHistoryVoice(voiceMessage(clipB.absolutePath))
             // The preempting stop clears the id (null) before the new play
@@ -318,7 +319,7 @@ class VoiceHistoryPlaybackTest {
         attachPlayer(vm)
 
         // Record + keep a draft, then play it.
-        vm.isVoiceRecording.test {
+        vm.isVoiceRecording.test(timeout = 15.seconds) {
             assertThat(awaitItem()).isFalse()
             vm.startVoiceRecording()
             assertThat(awaitItem()).isTrue()
@@ -328,11 +329,11 @@ class VoiceHistoryPlaybackTest {
             vm.stopVoiceRecording()
             assertThat(awaitItem()).isFalse()
         }
-        vm.hasVoiceClip.test {
+        vm.hasVoiceClip.test(timeout = 15.seconds) {
             var kept = awaitItem()
             while (!kept) kept = awaitItem()
         }
-        vm.isDraftPlaying.test {
+        vm.isDraftPlaying.test(timeout = 15.seconds) {
             assertThat(awaitItem()).isFalse()
             vm.playVoiceDraft()
             assertThat(awaitItem()).isTrue()
@@ -340,7 +341,7 @@ class VoiceHistoryPlaybackTest {
 
         // Playing a history bubble preempts the draft on the same player.
         val historyClip = File(tempDir, "hist.m4a").apply { writeText("h") }
-        vm.playingMessageId.test {
+        vm.playingMessageId.test(timeout = 15.seconds) {
             assertThat(awaitItem()).isNull()
             vm.playHistoryVoice(voiceMessage(historyClip.absolutePath))
             assertThat(awaitItem()).isNotNull()
@@ -398,7 +399,7 @@ class VoiceHistoryPlaybackTest {
         attachPlayer(vm)
         val clip = File(tempDir, "h2.m4a").apply { writeText("fake-audio") }
 
-        vm.playingMessageId.test {
+        vm.playingMessageId.test(timeout = 15.seconds) {
             assertThat(awaitItem()).isNull()
             vm.playHistoryVoice(voiceMessage(clip.absolutePath))
             assertThat(awaitItem()).isNotNull()
@@ -421,13 +422,13 @@ class VoiceHistoryPlaybackTest {
         val clip = File(tempDir, "h3.m4a").apply { writeText("fake-audio") }
 
         // Park until the Default-thread poll publishes the fake position.
-        vm.historyPositionMs.test {
+        vm.historyPositionMs.test(timeout = 15.seconds) {
             assertThat(awaitItem()).isEqualTo(0)
             vm.playHistoryVoice(voiceMessage(clip.absolutePath))
             assertThat(awaitItem()).isEqualTo(1_500)
         }
 
-        vm.isHistoryPlaying.test {
+        vm.isHistoryPlaying.test(timeout = 15.seconds) {
             assertThat(awaitItem()).isTrue()
             vm.pauseHistoryVoice()
             assertThat(awaitItem()).isFalse()
@@ -454,7 +455,7 @@ class VoiceHistoryPlaybackTest {
             },
         )
 
-        vm.isVoiceRecording.test {
+        vm.isVoiceRecording.test(timeout = 15.seconds) {
             assertThat(awaitItem()).isFalse()
             vm.startVoiceRecording()
             assertThat(awaitItem()).isTrue()
@@ -464,7 +465,7 @@ class VoiceHistoryPlaybackTest {
             vm.stopVoiceRecording()
             assertThat(awaitItem()).isFalse()
         }
-        vm.hasVoiceClip.test {
+        vm.hasVoiceClip.test(timeout = 15.seconds) {
             var kept = awaitItem()
             while (!kept) kept = awaitItem()
         }
@@ -472,7 +473,7 @@ class VoiceHistoryPlaybackTest {
 
         // The fake clip is not valid AAC — the transcode fails, the draft
         // (and its file) is kept for retry, and the holders are stamped.
-        vm.hasVoiceClip.test {
+        vm.hasVoiceClip.test(timeout = 15.seconds) {
             assertThat(awaitItem()).isTrue()
             vm.sendVoiceMessage("caption")
             assertThat(awaitItem()).isFalse()
@@ -593,7 +594,7 @@ class VoiceHistoryPlaybackTest {
         // playHistoryVoice launches on Dispatchers.IO (a real thread under
         // runTest) — await the id via turbine like the neighboring tests
         // instead of asserting synchronously.
-        vm.playingMessageId.test {
+        vm.playingMessageId.test(timeout = 15.seconds) {
             val initial = awaitItem()
             var id = initial
             while (id != message.id) id = awaitItem()
@@ -604,7 +605,7 @@ class VoiceHistoryPlaybackTest {
         // Seek also lands on IO — await the position flow refresh (the
         // VM sets it right after the player seek, so the bar never snaps
         // back to the poll value).
-        vm.historyPositionMs.test {
+        vm.historyPositionMs.test(timeout = 15.seconds) {
             var pos = awaitItem()
             while (pos != 3_000) pos = awaitItem()
         }

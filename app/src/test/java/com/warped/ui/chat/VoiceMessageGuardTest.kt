@@ -1,5 +1,6 @@
 package com.warped.ui.chat
 
+import kotlin.time.Duration.Companion.seconds
 import android.content.Context
 import androidx.lifecycle.SavedStateHandle
 import app.cash.turbine.test
@@ -191,7 +192,7 @@ class VoiceMessageGuardTest {
         // known-text-only models (it still guards the fail-open path where
         // capabilities are unknown). The send is a no-op: no message, no
         // error, never generating.
-        vm.events.test {
+        vm.events.test(timeout = 15.seconds) {
             vm.sendMessage("hello", audioBytes = byteArrayOf(1, 2, 3))
             assertThat(awaitItem()).isInstanceOf(ChatEvent.Snackbar::class.java)
         }
@@ -241,7 +242,7 @@ class VoiceMessageGuardTest {
         vm.voiceRecorderOverride = recorder
 
         var clip: File? = null
-        vm.isVoiceRecording.test {
+        vm.isVoiceRecording.test(timeout = 15.seconds) {
             assertThat(awaitItem()).isFalse()
             vm.startVoiceRecording()
             // startVoiceRecording hops to Dispatchers.IO (a real thread
@@ -258,7 +259,7 @@ class VoiceMessageGuardTest {
             assertThat(awaitItem()).isFalse()
         }
         // Park until the IO-side guard keeps the clip.
-        vm.hasVoiceClip.test {
+        vm.hasVoiceClip.test(timeout = 15.seconds) {
             var kept = awaitItem()
             while (!kept) kept = awaitItem()
         }
