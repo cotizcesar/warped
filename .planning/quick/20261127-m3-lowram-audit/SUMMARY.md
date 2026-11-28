@@ -79,3 +79,38 @@ date: 2026-11-27
 
 ## Verification
 - compileDebugKotlin, testDebugUnitTest (1019 tests, 0 failures), lintDebug (no new warnings), assembleDebug.
+
+## Goal 2 (2026-11-27/28): the 20 improvements + local image generation
+
+All 20 delivered on `feature/m3-lowram-audit` (PR #11 → beta):
+1 regenerate/edit · 2 streaming draft persistence · 3 context meter · 4 quick params ·
+5 personas · 6 .litertlm import · 7 storage manager · 8 HF search · 9 on-phone
+OpenAI-compatible server (Settings › Local API) · 10 offline RAG library ·
+11 hands-free voice · 12 local image generation · 13 widget/QS tile/shortcuts ·
+14 export/backup · 15 thermal · 16 SQLCipher raw key · 17 localized errors ·
+18 a11y · 19 tablets/foldables · 20 ChatImageGeneration split out of
+ChatViewModel, real Baseline Profile (`:baselineprofile`, 27,943 rules; TTID
+689 → 652 ms on Pixel 8), instrumented tests in CI (emulator job; 4 rotted
+tests fixed). IME composing-word re-insert after send fixed (logic +
+unit test; needs a manual Gboard check). Cloud presets: OpenAI, Anthropic,
+Gemini, DeepSeek, Kimi, NVIDIA, OpenCode.
+
+### Local image generation
+- SD-Turbo INT8 on LiteRT CPU, bundle mirrored to
+  `warped-community/SD-Turbo-Mobile-INT8-litert` (1.32 GB, SHA-256 verified,
+  Range resume). Shown only on ≥ 6 GB-class devices.
+- Pixel 8: 512×512 in 64–89 s (VAE decode ≈ 60 s of it), peak PSS 1.9 GB,
+  chat model unloaded first; survives backing out of the chat.
+- In chat: "Create an image" → Trending | Templates (16 text-only templates,
+  thumbnails generated on-device) → "1 of N" guided questions → image with
+  time-based progress, Stop, Regenerate (new seed), report, save/share.
+- Not possible yet: photo templates (img2img) — bundle has no VAE encoder;
+  plan in research/20261127-photo-edit-img2img.md.
+- Quality levers ranked in research/20261127-image-quality.md
+  (prompt translation via local LLM, TAESD previews, SDXL-Turbo HQ, ESRGAN ×4).
+
+### Incident
+- 2026-11-28: running baseline-profile/benchmark Gradle tasks on the owner's
+  Pixel uninstalled Warped and wiped its data (allowBackup=false). Image bundle
+  re-downloaded; chat models, chats, endpoints/API keys must be re-added by the
+  owner. Device tasks now emulator-only.
