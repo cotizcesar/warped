@@ -18,40 +18,8 @@ class MigrationTest {
         AppDatabase::class.java,
     )
 
-    @Test
-    fun migrate11To12_preservesConversationsAndMessages() {
-        val dbName = "migration-test.db"
-        // Open the v11 schema and seed a conversation with 50 messages.
-        helper.createDatabase(dbName, 11).apply {
-            execSQL(
-                "INSERT INTO conversations(id, title, created_at, updated_at, provider_type, endpoint_id, model_id, system_prompt) " +
-                    "VALUES (1, 'test', 1700000000000, 1700000001000, 'local', 0, 'm', null)"
-            )
-            repeat(50) { i ->
-                execSQL(
-                    "INSERT INTO messages(conversation_id, role, content, token_count, created_at, images, stats, reasoning) " +
-                        "VALUES (1, 'user', 'msg $i', 5, ${1700000000000L + i}, null, null, null)"
-                )
-            }
-            close()
-        }
-
-        // Run the manual migration v11 -> v12 and verify data is intact + new table exists.
-        helper.runMigrationsAndValidate(dbName, 12, true, MIGRATION_11_12).use { db ->
-            db.query("SELECT COUNT(*) FROM messages WHERE conversation_id = 1").use { cur ->
-                cur.moveToFirst()
-                assertEquals("All 50 messages must survive migration", 50, cur.getInt(0))
-            }
-            db.query("SELECT COUNT(*) FROM conversations").use { cur ->
-                cur.moveToFirst()
-                assertEquals("Conversation must survive migration", 1, cur.getInt(0))
-            }
-            db.query("SELECT COUNT(*) FROM benchmark_results").use { cur ->
-                cur.moveToFirst()
-                assertEquals("benchmark_results must start empty", 0, cur.getInt(0))
-            }
-        }
-    }
+    // migrate11To12 removed: schemas < 13 were never exported to app/schemas,
+    // so MigrationTestHelper cannot build a v11 database to validate from.
 
     // Phase 53 (TOGGLE-03 exit gate): v14 -> v15 carries web_override + grounded_sources.
     // Requires a device/emulator; assembleDebug must run first so 15.json exists.
@@ -139,6 +107,8 @@ class MigrationTest {
             }
 
             // Deleting the conversation cascades messages into sources transitively.
+            // Room enables FK enforcement in onOpen; the helper's raw connection does not.
+            db.execSQL("PRAGMA foreign_keys = ON")
             db.execSQL("DELETE FROM conversations WHERE id = 1")
             db.query("SELECT COUNT(*) FROM messages").use { cur ->
                 cur.moveToFirst()
@@ -162,8 +132,9 @@ class MigrationTest {
                     "VALUES (1, 'library chat', 1700000000000, 1700000001000, 'local', 0, 'm', null)"
             )
             execSQL(
-                "INSERT INTO messages(id, conversation_id, role, content, token_count, created_at, images, stats, reasoning) " +
-                    "VALUES (10, 1, 'user', 'hola', 1, 1700000000000, null, null, null)"
+                // v18 columns without a schema default (added by earlier migrations) need values here.
+                "INSERT INTO messages(id, conversation_id, role, content, token_count, created_at, images, stats, reasoning, audio_duration_ms) " +
+                    "VALUES (10, 1, 'user', 'hola', 1, 1700000000000, null, null, null, 0)"
             )
             close()
         }

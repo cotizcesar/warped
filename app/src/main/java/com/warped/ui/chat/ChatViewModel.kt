@@ -61,9 +61,6 @@ import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 
-/** Marks the SD prompt inside a generated-image answer (regenerate reads it). */
-private const val IMAGE_PROMPT_PREFIX = "Prompt: "
-
 @HiltViewModel
 class ChatViewModel @Inject constructor(
     private val chatRepository: ChatRepository,
@@ -630,8 +627,9 @@ class ChatViewModel @Inject constructor(
     }
 
     fun sendMessage(text: String, images: List<Uri> = emptyList(), audioBytes: ByteArray? = null) {
-        if (_imageMode.value && imageEngine != null && text.isNotBlank() && !_input.value.isGenerating) {
-            generateImageInChat(text.trim())
+        // `this.images`: the attachment parameter shadows the image-generation delegate.
+        if (this.images.mode.value && this.images.available && text.isNotBlank() && !_input.value.isGenerating) {
+            this.images.generate(text.trim())
             return
         }
         // CR-03: sending while listening tears the recognizer down first.
@@ -1688,7 +1686,7 @@ class ChatViewModel @Inject constructor(
         // Phase 50: cancel the in-flight grounding fetch BEFORE the helper's
         // transport stop (same snapshot-then-null ordering).
         try { fetcher.cancel() } catch (e: Exception) { Timber.e(e, "Chat: fetch cancel failed") }
-        imageEngine?.let { it.cancel() }
+        images.cancel()
         val helper = activeHelper
         activeHelper = null
         try {
@@ -2035,13 +2033,11 @@ class ChatViewModel @Inject constructor(
         if (userText.isBlank()) return
         // A generated image answer regenerates as an image (new seed), not as text.
         val last = messages.lastOrNull()
-        val imagePrompt = last?.takeIf { it.role == Role.ASSISTANT && it.imageUris.isNotEmpty() }
-            ?.content?.lineSequence()?.firstOrNull { it.startsWith(IMAGE_PROMPT_PREFIX) }
-            ?.removePrefix(IMAGE_PROMPT_PREFIX)?.trim()
+        val imagePrompt = com.warped.ui.chat.imagegen.ChatImageGeneration.promptOf(last)
         truncateFrom(lastUserIndex)
-        if (imagePrompt != null && imageEngine != null) {
-            val title = last.content.substringBefore("\n").substringAfter(": ", "").ifBlank { null }
-            generateImageInChat(imagePrompt, displayText = userText, captionTitle = title)
+        if (imagePrompt != null && images.available) {
+            val title = last!!.content.substringBefore("\n").substringAfter(": ", "").ifBlank { null }
+            images.generate(imagePrompt, displayText = userText, captionTitle = title)
         } else {
             sendMessage(userText)
         }
@@ -2148,131 +2144,40 @@ class ChatViewModel @Inject constructor(
     val thermalLevel: kotlinx.coroutines.flow.StateFlow<com.warped.data.local.inference.ThermalMonitor.Level> =
         thermalMonitor?.level ?: kotlinx.coroutines.flow.MutableStateFlow(com.warped.data.local.inference.ThermalMonitor.Level.NONE)
 
-    /** Image mode is offered only where the device can run it (≥ 6 GB class). */
-    val imageGenSupported: Boolean = runCatching { imageEngine?.isDeviceSupported() == true }.getOrDefault(false)
-    private val _imageProgress = MutableStateFlow<com.warped.data.local.imagegen.ImageGenProgress?>(null)
-    /** Non-null while an image is being generated in the chat (drives the progress card). */
-    val imageProgress: StateFlow<com.warped.data.local.imagegen.ImageGenProgress?> = _imageProgress.asStateFlow()
-    private val _imageView = MutableStateFlow<com.warped.data.local.imagegen.ImageProgressEstimator.View?>(null)
-    /** Time-aware progress for the in-chat image card (null when idle). */
-    val imageView: StateFlow<com.warped.data.local.imagegen.ImageProgressEstimator.View?> = _imageView.asStateFlow()
-    /** Last measured VAE decode on this device; seeds the time-based estimate. */
-    private var lastDecodeMs = com.warped.data.local.imagegen.ImageProgressEstimator.DEFAULT_DECODE_MS
-    private val _imageMode = MutableStateFlow(false)
-    /** When on, the next sends generate an image in the chat instead of text. */
-    val imageMode: StateFlow<Boolean> = _imageMode.asStateFlow()
-
-    /** Guided template questions; finishing generates in this chat. */
-    val imageWizard = com.warped.ui.chat.imagegen.ImageWizard { template, prompt, summary ->
-        generateImageInChat(prompt, displayText = summary, captionTitle = template.title.get())
-    }
-
-    /** True once the image model is on disk (templates need it; else the download screen opens). */
-    fun imageModelInstalled(): Boolean = imageEngine?.isInstalled() == true
-
-    /** Returns false when the image model still has to be downloaded (UI opens the download screen). */
-    fun toggleImageMode(): Boolean {
-        val engine = imageEngine ?: return false
-        if (_imageMode.value) {
-            _imageMode.value = false
-            return true
-        }
-        if (!engine.isInstalled()) return false
-        _imageMode.value = true
-        return true
-    }
-
-    /**
-     * Generates an image for [prompt] inside the conversation: the user turn
-     * is saved as usual, progress streams in the answer slot, and the answer
-     * is an assistant message carrying the image (JPEG data URL) plus a short
-     * caption that also gives the chat model context in later turns.
-     */
-    private fun generateImageInChat(prompt: String, displayText: String = prompt, captionTitle: String? = null) {
-        val engine = imageEngine ?: return
-        if (com.warped.data.local.imagegen.PromptSafety.isBlocked(prompt)) {
-            _events.tryEmit(ChatEvent.Snackbar(context.getString(R.string.imagine_err_blocked)))
-            return
-        }
-        if (_input.value.isGenerating) return
-        val userMessage = ChatMessage(role = Role.USER, content = displayText)
-        updateTranscript { it.copy(messages = it.messages + userMessage, error = null, isStreaming = true, streamingContent = "") }
-        _imageProgress.value = com.warped.data.local.imagegen.ImageGenProgress(0, 1, "prepare", 0)
-        _imageView.value = com.warped.data.local.imagegen.ImageProgressEstimator.View(0f, com.warped.data.local.imagegen.ImageProgressEstimator.Stage.PREPARE)
-        updateInputTextExternal { it.copy(inputText = "", isGenerating = true, toolCallActive = null) }
-        generationJob?.cancel()
-        // Engine scope, not viewModelScope: backing out mid-image must not lose it.
-        generationJob = engine.scope.launch(Dispatchers.Main.immediate + coroutineExceptionHandler) {
-            var stepAt = System.currentTimeMillis()
-            var decodeStartedAt = 0L
-            val progressJob = launch {
-                engine.state.collect { st: com.warped.data.local.imagegen.ImageGenerationEngine.State ->
-                    if (st is com.warped.data.local.imagegen.ImageGenerationEngine.State.Running) {
-                        st.progress?.let {
-                            _imageProgress.value = it
-                            stepAt = System.currentTimeMillis()
-                            if (it.index == it.total - 1) decodeStartedAt = stepAt
-                            if (it.index == it.total && decodeStartedAt > 0) lastDecodeMs = stepAt - decodeStartedAt
-                        }
-                    }
-                }
+    /** In-chat image generation (state + flow live in [ChatImageGeneration]). */
+    val images = com.warped.ui.chat.imagegen.ChatImageGeneration(
+        engine = imageEngine,
+        context = context,
+        host = object : com.warped.ui.chat.imagegen.ChatImageGeneration.Host {
+            override val isGenerating get() = _input.value.isGenerating
+            override val exceptionHandler get() = coroutineExceptionHandler
+            override fun snackbar(message: String) {
+                _events.tryEmit(ChatEvent.Snackbar(message))
             }
-            // Ticks the bar during long steps (the decode is one ~minute-long step).
-            val tickJob = launch {
-                while (true) {
-                    _imageView.value = com.warped.data.local.imagegen.ImageProgressEstimator.view(
-                        _imageProgress.value, System.currentTimeMillis() - stepAt, lastDecodeMs
-                    )
-                    kotlinx.coroutines.delay(250)
-                }
+            override fun onStarted(userMessage: ChatMessage) {
+                updateTranscript { it.copy(messages = it.messages + userMessage, error = null, isStreaming = true, streamingContent = "") }
+                updateInputTextExternal { it.copy(inputText = "", isGenerating = true, toolCallActive = null) }
             }
-            try {
-                val conversationId = ensureConversation(captionTitle ?: prompt)
-                chatRepository.saveMessage(conversationId, userMessage)
-                val seed = kotlin.random.Random.nextLong(0, Int.MAX_VALUE.toLong())
-                val started = System.currentTimeMillis()
-                val file = engine.generate(prompt, seed)
-                val elapsed = System.currentTimeMillis() - started
-                val dataUrl = kotlinx.coroutines.withContext(Dispatchers.IO) { generatedImageDataUrl(file) }
-                val answer = ChatMessage(
-                    role = Role.ASSISTANT,
-                    content = context.getString(R.string.image_generated_caption, captionTitle ?: prompt) +
-                        "\n\n" + IMAGE_PROMPT_PREFIX + prompt,
-                    imageUris = listOf(dataUrl),
-                    stats = "${com.warped.data.local.imagegen.ImageBundles.SD_TURBO.displayName} · seed $seed · " +
-                        String.format(java.util.Locale.US, "%.1f s", elapsed / 1000.0),
-                )
+            override suspend fun ensureConversation(title: String) = this@ChatViewModel.ensureConversation(title)
+            override suspend fun saveMessage(conversationId: Long, message: ChatMessage) {
+                chatRepository.saveMessage(conversationId, message)
+            }
+            override fun onAnswer(answer: ChatMessage) {
                 updateTranscript { it.copy(messages = it.messages + answer, streamingContent = "", isStreaming = false) }
-                chatRepository.saveMessage(conversationId, answer)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Timber.e(e, "Chat: image generation failed")
-                val msg = context.getString(
-                    if (e.message == "THERMAL") R.string.imagine_err_thermal else R.string.imagine_err_failed
-                )
-                updateTranscript { it.copy(error = ChatError.Unknown(msg), streamingContent = "", isStreaming = false) }
-            } finally {
-                progressJob.cancel()
-                tickJob.cancel()
-                _imageProgress.value = null
-                _imageView.value = null
+            }
+            override fun onFailed(message: String) {
+                updateTranscript { it.copy(error = ChatError.Unknown(message), streamingContent = "", isStreaming = false) }
+            }
+            override fun onFinished() {
                 updateTranscript { it.copy(isStreaming = false, streamingContent = "") }
                 updateInput { it.copy(isGenerating = false) }
             }
-        }
-    }
-
-    /** PNG → JPEG (q90) data URL: ~10× smaller in Room than the PNG. */
-    private fun generatedImageDataUrl(file: java.io.File): String {
-        val bitmap = android.graphics.BitmapFactory.decodeFile(file.path) ?: error("decode")
-        val bytes = java.io.ByteArrayOutputStream().use { out ->
-            bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, out)
-            out.toByteArray()
-        }
-        bitmap.recycle()
-        return "data:image/jpeg;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP)
-    }
+            override fun replaceGenerationJob(job: Job) {
+                generationJob?.cancel()
+                generationJob = job
+            }
+        },
+    )
 
     private val _handsFree = MutableStateFlow(false)
     /** Hands-free conversation: listen → send → read the answer aloud → listen. */
@@ -3509,8 +3414,9 @@ class ChatViewModel @Inject constructor(
                 // player, or the bubble sticks in "playing" with a leaked
                 // poll job nothing will clear.
                 if (!player.isPlaying) return@launch
-                _playingMessageId.value = message.id
+                // Flag first: observers of the id must never see id-set/flag-false.
                 _isHistoryPlaying.value = true
+                _playingMessageId.value = message.id
                 _historyDurationMs.value = message.audioDurationMs
                 startHistoryPoll(player)
             } finally {

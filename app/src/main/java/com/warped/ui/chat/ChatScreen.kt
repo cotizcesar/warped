@@ -522,21 +522,21 @@ fun ChatScreen(
     }
 
     val handsFree by viewModel.handsFree.collectAsStateWithLifecycle()
-    val imageMode by viewModel.imageMode.collectAsStateWithLifecycle()
-    val wizardState by viewModel.imageWizard.state.collectAsStateWithLifecycle()
+    val imageMode by viewModel.images.mode.collectAsStateWithLifecycle()
+    val wizardState by viewModel.images.wizard.state.collectAsStateWithLifecycle()
     var showTemplates by remember { mutableStateOf(false) }
     // "Create an image": templates when the model is ready, else the download screen.
-    val onCreateImage = { if (viewModel.imageModelInstalled()) showTemplates = true else onOpenImagine() }
+    val onCreateImage = { if (viewModel.images.modelInstalled()) showTemplates = true else onOpenImagine() }
     if (showTemplates) {
         com.warped.ui.chat.imagegen.ImageTemplatesSheet(
             onDismiss = { showTemplates = false },
             onFreePrompt = {
                 showTemplates = false
-                if (!imageMode) viewModel.toggleImageMode()
+                if (!imageMode) viewModel.images.toggleMode()
             },
             onTryTemplate = { t ->
                 showTemplates = false
-                viewModel.imageWizard.start(t)
+                viewModel.images.wizard.start(t)
             },
         )
     }
@@ -638,7 +638,7 @@ fun ChatScreen(
     // content ONLY when already at the bottom (scrollToItem pin — never the
     // per-token animateScrollTo defect); otherwise the hasNewContentBelow
     // latch sets and the pill takes over.
-    val imageProgress by viewModel.imageView.collectAsStateWithLifecycle()
+    val imageProgress by viewModel.images.view.collectAsStateWithLifecycle()
     val showStreamingBubble = transcript.streamingContent.isNotEmpty() || transcript.streamingReasoning.isNotEmpty() ||
         imageProgress != null
     // Unified turn status (quick-turn-status): the streaming gap (streaming
@@ -791,7 +791,7 @@ fun ChatScreen(
                         ) Column(
                             modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp)
                         ) {
-                            if (viewModel.imageGenSupported) {
+                            if (viewModel.images.supported) {
                                 SuggestionRow(
                                     icon = Icons.Outlined.Image,
                                     text = stringResource(R.string.suggest_create_image),
@@ -975,7 +975,7 @@ fun ChatScreen(
                     val canHandsFree = speechAvailable &&
                         (connection.selectedLocalModelId != null || connection.selectedRemoteModelId != null)
                     wizardState?.let { ws ->
-                        com.warped.ui.chat.imagegen.ImageWizardCard(ws, viewModel.imageWizard)
+                        com.warped.ui.chat.imagegen.ImageWizardCard(ws, viewModel.images.wizard)
                     }
                     if (wizardState == null && (canHandsFree || imageMode)) {
                         Row(
@@ -987,7 +987,7 @@ fun ChatScreen(
                             if (imageMode) {
                                 androidx.compose.material3.InputChip(
                                     selected = true,
-                                    onClick = { viewModel.toggleImageMode() },
+                                    onClick = { viewModel.images.toggleMode() },
                                     label = { Text(stringResource(R.string.image_mode)) },
                                     leadingIcon = {
                                         Icon(Icons.Outlined.Image, contentDescription = null, modifier = Modifier.size(18.dp))

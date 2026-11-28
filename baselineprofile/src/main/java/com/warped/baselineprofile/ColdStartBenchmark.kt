@@ -1,5 +1,6 @@
-package com.warped.benchmark
+package com.warped.baselineprofile
 
+import androidx.benchmark.macro.BaselineProfileMode
 import androidx.benchmark.macro.CompilationMode
 import androidx.benchmark.macro.FrameTimingMetric
 import androidx.benchmark.macro.StartupMode
@@ -26,12 +27,19 @@ class ColdStartBenchmark {
     @get:Rule
     val rule = MacrobenchmarkRule()
 
+    /** Without any AOT: what a fresh install got before the generated profile. */
     @Test
-    fun coldStart() {
+    fun coldStartNoCompilation() = coldStart(CompilationMode.None())
+
+    /** With the committed Baseline Profile (what Play installs deliver). */
+    @Test
+    fun coldStartBaselineProfile() = coldStart(CompilationMode.Partial(BaselineProfileMode.Require))
+
+    private fun coldStart(mode: CompilationMode) {
         rule.measureRepeated(
             packageName = "com.warped.app",
             metrics = listOf(StartupTimingMetric(), FrameTimingMetric()),
-            compilationMode = CompilationMode.DEFAULT,
+            compilationMode = mode,
             startupMode = StartupMode.COLD,
             iterations = 5,
         ) {

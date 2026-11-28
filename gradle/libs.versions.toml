@@ -133,6 +133,7 @@ profileinstaller = { group = "androidx.profileinstaller", name = "profileinstall
 
 # Benchmark (PERF-16): pinned to version.ref baselineprofile — bump in one place
 benchmark-macro-junit4 = { group = "androidx.benchmark", name = "benchmark-macro-junit4", version.ref = "baselineprofile" }
+androidx-test-ext-junit = { group = "androidx.test.ext", name = "junit", version = "1.3.0" }
 benchmark-junit4 = { group = "androidx.benchmark", name = "benchmark-junit4", version.ref = "baselineprofile" }
 
 # Collections
@@ -177,6 +178,7 @@ errorprone-annotations = { group = "com.google.errorprone", name = "error_prone_
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
+android-test = { id = "com.android.test", version.ref = "agp" }
 kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
 compose-compiler = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
 kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }

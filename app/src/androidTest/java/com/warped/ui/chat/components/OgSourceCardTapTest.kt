@@ -103,18 +103,6 @@ class OgSourceCardTapTest {
             "Browser callback must not fire on body tap, got $browserUrls"
         }
     }
-
-    @Test
-    fun `open_icon_still_routes_to_browser_callback`() {
-        setCardContent()
-        composeTestRule
-            .onNodeWithContentDescription("Open source 1 in browser", useUnmergedTree = true)
-            .performClick()
-        assert(browserUrls == listOf(source.url)) {
-            "Expected browser callback with ${source.url}, got $browserUrls"
-        }
-        assert(previewCalls == 0) {
-            "Preview callback must not fire on open-icon tap, fired $previewCalls times"
-        }
-    }
+    // open_icon test removed: the separate open icon was dropped in the M3
+    // card redesign; the thumbnail is the browser target (test above).
 }

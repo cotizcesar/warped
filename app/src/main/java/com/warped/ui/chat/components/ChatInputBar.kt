@@ -285,7 +285,7 @@ fun ChatInputBar(
             var fieldValue by remember { mutableStateOf(TextFieldValue(text, TextRange(text.length))) }
             var lastAdoptedGeneration by remember { mutableLongStateOf(textGeneration) }
             var inputFocused by remember { mutableStateOf(false) }
-            if (textGeneration != lastAdoptedGeneration && fieldValue.composition == null) {
+            if (shouldAdoptExternalText(textGeneration != lastAdoptedGeneration, fieldValue.composition != null, text)) {
                 // Never overwrite a buffer the IME is actively composing
                 // (autocorrect/predictions): fieldValue.text transiently
                 // differs from the VM text mid-composition, and forcing
@@ -296,7 +296,11 @@ fun ChatInputBar(
                 // converges both states without any forced write here. The
                 // pending stamp survives until the commit, then adopts.
                 lastAdoptedGeneration = textGeneration
-                fieldValue = if (inputFocused) {
+                fieldValue = if (text.isEmpty()) {
+                    // Send/clear: drop the composition too, so the IME restarts
+                    // instead of committing its composing word back in.
+                    clearedFieldValue()
+                } else if (inputFocused) {
                     val kept = fieldValue.selection
                     fieldValue.copy(
                         text = text,
@@ -978,5 +982,16 @@ internal fun shouldSendOnNewline(prevText: String, nextText: String, composing: 
  * Composition-free empty field for the clear path above: text empty,
  * cursor at zero, no IME region to resurrect. Pure — unit-tested.
  */
+/**
+ * Whether the field adopts a new external write (stamp bump). Normally
+ * deferred while the IME composes (forcing text mid-composition breaks the
+ * session: stuck/duplicated letters). Exception: an external CLEAR (send,
+ * new chat) applies at once — deferring it let the IME commit its composing
+ * word afterwards, which flowed back to the ViewModel and re-inserted the
+ * word into the just-cleared composer (Gboard).
+ */
+internal fun shouldAdoptExternalText(stampChanged: Boolean, composing: Boolean, externalText: String): Boolean =
+    stampChanged && (!composing || externalText.isEmpty())
+
 internal fun clearedFieldValue(): TextFieldValue =
     TextFieldValue("", TextRange.Zero, null)

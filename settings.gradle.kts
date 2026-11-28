@@ -23,3 +23,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "Warped"
 include(":app")
+include(":baselineprofile")

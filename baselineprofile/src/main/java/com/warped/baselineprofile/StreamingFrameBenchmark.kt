@@ -1,4 +1,4 @@
-package com.warped.benchmark
+package com.warped.baselineprofile
 
 import androidx.benchmark.macro.CompilationMode
 import androidx.benchmark.macro.FrameTimingMetric

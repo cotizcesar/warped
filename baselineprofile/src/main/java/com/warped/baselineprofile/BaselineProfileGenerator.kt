@@ -1,4 +1,4 @@
-package com.warped.benchmark
+package com.warped.baselineprofile
 
 import androidx.benchmark.macro.junit4.BaselineProfileRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -23,16 +23,10 @@ import org.junit.runner.RunWith
  * 4. Scroll the chat list (no-op on an empty conversation — the scrollable is absent then)
  * 5. Open the model picker ("Select model") and return (covers the selector destination)
  *
- * Generate on hardware with:
+ * Generate on a connected device (Android 14+, no root needed):
  *   ./gradlew :app:generateReleaseBaselineProfile
- * then copy the emitted profile to `app/src/main/baselineProfiles/baseline-prof.txt`
- * (find it with: `find app/src -name baseline-prof.txt -path "*generated*"`).
- * The checked-in `baseline-prof.txt` is a hand-seeded startup-path seed until this
- * generator is run on a rooted/userdebug device or CI (see BENCHMARKS.md section 1).
- *
- * Requires a device that allows compilation control (rooted/userdebug); on user
- * builds profile collection cannot reset ART state and the task fails — record
- * numbers on CI (Pixel 7 reference) instead.
+ * The plugin writes the result into app/src/release/generated/baselineProfiles/
+ * (committed), which is merged into the release build.
  */
 @RunWith(AndroidJUnit4::class)
 class BaselineProfileGenerator {
@@ -58,6 +52,24 @@ class BaselineProfileGenerator {
             if (scrollable.exists()) {
                 repeat(3) { scrollable.flingForward() }
                 repeat(3) { scrollable.flingBackward() }
+            }
+
+            // Drawer (conversation list) open/close.
+            device.findObject(By.desc("Open drawer"))?.let {
+                it.click()
+                device.waitForIdle()
+                device.pressBack()
+                device.waitForIdle()
+            }
+
+            // Image templates sheet (only on devices that support local image generation).
+            device.findObject(By.text("Create an image"))?.let {
+                it.click()
+                device.wait(Until.hasObject(By.text("Templates")), 3_000)
+                device.findObject(By.text("Templates"))?.click()
+                device.waitForIdle()
+                device.pressBack()
+                device.waitForIdle()
             }
 
             // Open the model picker, let it settle, return to chat.

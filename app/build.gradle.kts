@@ -93,6 +93,7 @@ android {
         debug {
             // StrictMode enabled in Application.onCreate for debug builds
         }
+
     }
 
     compileOptions {
@@ -254,6 +255,7 @@ dependencies {
 
     // Baseline Profiles (PERF-16): installs the release baseline profile on first run
     implementation(libs.profileinstaller)
+    baselineProfile(project(":baselineprofile"))
 
     // Security
     implementation(libs.security.crypto)
@@ -300,8 +302,6 @@ dependencies {
     testImplementation(libs.kotlinx.coroutines.test)
     androidTestImplementation(libs.compose.ui.test)
     androidTestImplementation(libs.room.testing)
-    androidTestImplementation(libs.benchmark.macro.junit4)
-    androidTestImplementation(libs.benchmark.junit4)
     androidTestImplementation(libs.coil3.test)
     androidTestImplementation(libs.uiautomator)
 }
@@ -325,6 +325,18 @@ tasks.withType<Test> {
     // cores (cap 4 — each fork loads the native test .so, and separate
     // processes stay isolated). ~3-4x faster on multi-core CI/dev.
     maxParallelForks = Runtime.getRuntime().availableProcessors().div(2).coerceIn(1, 4)
+}
+
+// Baseline-profile / macrobenchmark variants (added by the plugin) are never
+// shipped: debug-sign them so profiles can be generated without the release
+// keystore (the plugin copies release signing onto them otherwise).
+androidComponents {
+    onVariants(selector().all()) { variant ->
+        val bt = variant.buildType.orEmpty()
+        if (bt.startsWith("benchmark") || bt.startsWith("nonMinified")) {
+            variant.signingConfig.setConfig(android.signingConfigs.getByName("debug"))
+        }
+    }
 }
 
 ksp {
