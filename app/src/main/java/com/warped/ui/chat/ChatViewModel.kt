@@ -110,6 +110,8 @@ class ChatViewModel @Inject constructor(
     private val thermalMonitor: com.warped.data.local.inference.ThermalMonitor? = null,
     /** Library RAG retrieval (optional: tests omit it). */
     private val libraryContext: com.warped.domain.rag.RetrieveContextUseCase? = null,
+    /** On-device image generation (optional: tests omit it). */
+    private val imageEngine: com.warped.data.local.imagegen.ImageGenerationEngine? = null,
 ) : ViewModel() {
 
     // 48-01 (PERF-14): single-owner sub-states. Each field is written ONLY
@@ -625,6 +627,10 @@ class ChatViewModel @Inject constructor(
     }
 
     fun sendMessage(text: String, images: List<Uri> = emptyList(), audioBytes: ByteArray? = null) {
+        if (_imageMode.value && imageEngine != null && text.isNotBlank() && !_input.value.isGenerating) {
+            generateImageInChat(text.trim())
+            return
+        }
         // CR-03: sending while listening tears the recognizer down first.
         // Otherwise it keeps listening with no on-screen stop affordance
         // (the mic hides while generating) and its late results pollute
@@ -1679,6 +1685,7 @@ class ChatViewModel @Inject constructor(
         // Phase 50: cancel the in-flight grounding fetch BEFORE the helper's
         // transport stop (same snapshot-then-null ordering).
         try { fetcher.cancel() } catch (e: Exception) { Timber.e(e, "Chat: fetch cancel failed") }
+        imageEngine?.let { it.cancel() }
         val helper = activeHelper
         activeHelper = null
         try {
@@ -2127,6 +2134,121 @@ class ChatViewModel @Inject constructor(
     /** Device thermal level (NONE when unavailable). */
     val thermalLevel: kotlinx.coroutines.flow.StateFlow<com.warped.data.local.inference.ThermalMonitor.Level> =
         thermalMonitor?.level ?: kotlinx.coroutines.flow.MutableStateFlow(com.warped.data.local.inference.ThermalMonitor.Level.NONE)
+
+    /** Image mode is offered only where the device can run it (≥ 6 GB class). */
+    val imageGenSupported: Boolean = runCatching { imageEngine?.isDeviceSupported() == true }.getOrDefault(false)
+    private val _imageProgress = MutableStateFlow<com.warped.data.local.imagegen.ImageGenProgress?>(null)
+    /** Non-null while an image is being generated in the chat (drives the progress card). */
+    val imageProgress: StateFlow<com.warped.data.local.imagegen.ImageGenProgress?> = _imageProgress.asStateFlow()
+    private val _imageView = MutableStateFlow<com.warped.data.local.imagegen.ImageProgressEstimator.View?>(null)
+    /** Time-aware progress for the in-chat image card (null when idle). */
+    val imageView: StateFlow<com.warped.data.local.imagegen.ImageProgressEstimator.View?> = _imageView.asStateFlow()
+    /** Last measured VAE decode on this device; seeds the time-based estimate. */
+    private var lastDecodeMs = com.warped.data.local.imagegen.ImageProgressEstimator.DEFAULT_DECODE_MS
+    private val _imageMode = MutableStateFlow(false)
+    /** When on, the next sends generate an image in the chat instead of text. */
+    val imageMode: StateFlow<Boolean> = _imageMode.asStateFlow()
+
+    /** Returns false when the image model still has to be downloaded (UI opens the download screen). */
+    fun toggleImageMode(): Boolean {
+        val engine = imageEngine ?: return false
+        if (_imageMode.value) {
+            _imageMode.value = false
+            return true
+        }
+        if (!engine.isInstalled()) return false
+        _imageMode.value = true
+        return true
+    }
+
+    /**
+     * Generates an image for [prompt] inside the conversation: the user turn
+     * is saved as usual, progress streams in the answer slot, and the answer
+     * is an assistant message carrying the image (JPEG data URL) plus a short
+     * caption that also gives the chat model context in later turns.
+     */
+    private fun generateImageInChat(prompt: String) {
+        val engine = imageEngine ?: return
+        if (com.warped.data.local.imagegen.PromptSafety.isBlocked(prompt)) {
+            _events.tryEmit(ChatEvent.Snackbar(context.getString(R.string.imagine_err_blocked)))
+            return
+        }
+        val userMessage = ChatMessage(role = Role.USER, content = prompt)
+        updateTranscript { it.copy(messages = it.messages + userMessage, error = null, isStreaming = true, streamingContent = "") }
+        _imageProgress.value = com.warped.data.local.imagegen.ImageGenProgress(0, 1, "prepare", 0)
+        _imageView.value = com.warped.data.local.imagegen.ImageProgressEstimator.View(0f, com.warped.data.local.imagegen.ImageProgressEstimator.Stage.PREPARE)
+        updateInputTextExternal { it.copy(inputText = "", isGenerating = true, toolCallActive = null) }
+        generationJob?.cancel()
+        generationJob = viewModelScope.launch(coroutineExceptionHandler) {
+            var stepAt = System.currentTimeMillis()
+            var decodeStartedAt = 0L
+            val progressJob = launch {
+                engine.state.collect { st: com.warped.data.local.imagegen.ImageGenerationEngine.State ->
+                    if (st is com.warped.data.local.imagegen.ImageGenerationEngine.State.Running) {
+                        st.progress?.let {
+                            _imageProgress.value = it
+                            stepAt = System.currentTimeMillis()
+                            if (it.index == it.total - 1) decodeStartedAt = stepAt
+                            if (it.index == it.total && decodeStartedAt > 0) lastDecodeMs = stepAt - decodeStartedAt
+                        }
+                    }
+                }
+            }
+            // Ticks the bar during long steps (the decode is one ~minute-long step).
+            val tickJob = launch {
+                while (true) {
+                    _imageView.value = com.warped.data.local.imagegen.ImageProgressEstimator.view(
+                        _imageProgress.value, System.currentTimeMillis() - stepAt, lastDecodeMs
+                    )
+                    kotlinx.coroutines.delay(250)
+                }
+            }
+            try {
+                val conversationId = ensureConversation(prompt)
+                chatRepository.saveMessage(conversationId, userMessage)
+                val seed = kotlin.random.Random.nextLong(0, Int.MAX_VALUE.toLong())
+                val started = System.currentTimeMillis()
+                val file = engine.generate(prompt, seed)
+                val elapsed = System.currentTimeMillis() - started
+                val dataUrl = kotlinx.coroutines.withContext(Dispatchers.IO) { generatedImageDataUrl(file) }
+                val answer = ChatMessage(
+                    role = Role.ASSISTANT,
+                    content = context.getString(R.string.image_generated_caption, prompt),
+                    imageUris = listOf(dataUrl),
+                    stats = "${com.warped.data.local.imagegen.ImageBundles.SD_TURBO.displayName} · seed $seed · " +
+                        String.format(java.util.Locale.US, "%.1f s", elapsed / 1000.0),
+                )
+                updateTranscript { it.copy(messages = it.messages + answer, streamingContent = "", isStreaming = false) }
+                chatRepository.saveMessage(conversationId, answer)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.e(e, "Chat: image generation failed")
+                val msg = context.getString(
+                    if (e.message == "THERMAL") R.string.imagine_err_thermal else R.string.imagine_err_failed
+                )
+                updateTranscript { it.copy(error = ChatError.Unknown(msg), streamingContent = "", isStreaming = false) }
+            } finally {
+                progressJob.cancel()
+                tickJob.cancel()
+                _imageProgress.value = null
+                _imageView.value = null
+                updateTranscript { it.copy(isStreaming = false, streamingContent = "") }
+                updateInput { it.copy(isGenerating = false) }
+            }
+        }
+    }
+
+    /** PNG → JPEG (q90) data URL: ~10× smaller in Room than the PNG. */
+    private fun generatedImageDataUrl(file: java.io.File): String {
+        val bitmap = android.graphics.BitmapFactory.decodeFile(file.path) ?: error("decode")
+        val bytes = java.io.ByteArrayOutputStream().use { out ->
+            bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, out)
+            out.toByteArray()
+        }
+        bitmap.recycle()
+        return "data:image/jpeg;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP)
+    }
 
     private val _handsFree = MutableStateFlow(false)
     /** Hands-free conversation: listen → send → read the answer aloud → listen. */

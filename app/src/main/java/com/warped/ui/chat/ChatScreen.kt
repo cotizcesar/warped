@@ -30,6 +30,9 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.filled.Tune
@@ -107,6 +110,7 @@ fun ChatScreen(
     onNavigateToCatalog: () -> Unit = {},
     onNavigateToEndpoints: () -> Unit = {},
     onNavigateToHelp: () -> Unit = {},
+    onOpenImagine: () -> Unit = {},
     conversationId: Long = 0L,
     newChat: Boolean = false
 ) {
@@ -518,6 +522,9 @@ fun ChatScreen(
     }
 
     val handsFree by viewModel.handsFree.collectAsStateWithLifecycle()
+    val imageMode by viewModel.imageMode.collectAsStateWithLifecycle()
+    // Image model not downloaded yet → open the download/gallery screen.
+    val onImageModeClick = { if (!viewModel.toggleImageMode()) onOpenImagine() }
     val onHandsFreeClick = {
         if (handsFree || ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
@@ -616,7 +623,9 @@ fun ChatScreen(
     // content ONLY when already at the bottom (scrollToItem pin — never the
     // per-token animateScrollTo defect); otherwise the hasNewContentBelow
     // latch sets and the pill takes over.
-    val showStreamingBubble = transcript.streamingContent.isNotEmpty() || transcript.streamingReasoning.isNotEmpty()
+    val imageProgress by viewModel.imageView.collectAsStateWithLifecycle()
+    val showStreamingBubble = transcript.streamingContent.isNotEmpty() || transcript.streamingReasoning.isNotEmpty() ||
+        imageProgress != null
     // Unified turn status (quick-turn-status): the streaming gap (streaming
     // with no content or reasoning yet, and no tool/fetch row covering it)
     // renders in the bottomBar slot via TurnStatusRow — never as a trailing
@@ -628,7 +637,9 @@ fun ChatScreen(
         transcript.streamingReasoning.isEmpty() &&
         !input.isFetchingWeb &&
         // 56-02: the tool row already covers the gap during tool calls.
-        input.toolCallActive == null
+        input.toolCallActive == null &&
+        // The image card already shows its own stage and progress.
+        imageProgress == null
     val trailingCount = if (showStreamingBubble) 1 else 0
     val totalItems = transcript.messages.size + trailingCount
     LaunchedEffect(
@@ -758,6 +769,33 @@ fun ChatScreen(
                                 style = MaterialTheme.typography.titleMedium
                             )
                         }
+                        // Starter suggestions (ChatGPT-style), pinned to the bottom;
+                        // hidden while typing so they never overlap the keyboard.
+                        if (input.inputText.isEmpty() &&
+                            androidx.compose.foundation.layout.WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) == 0
+                        ) Column(
+                            modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp)
+                        ) {
+                            if (viewModel.imageGenSupported) {
+                                SuggestionRow(
+                                    icon = Icons.Outlined.Image,
+                                    text = stringResource(R.string.suggest_create_image),
+                                    onClick = { if (!imageMode) onImageModeClick() },
+                                )
+                            }
+                            if (speechAvailable && (connection.selectedLocalModelId != null || connection.selectedRemoteModelId != null)) {
+                                SuggestionRow(
+                                    icon = Icons.Filled.RecordVoiceOver,
+                                    text = stringResource(R.string.suggest_talk),
+                                    onClick = { if (!handsFree) onHandsFreeClick() },
+                                )
+                            }
+                            SuggestionRow(
+                                icon = Icons.AutoMirrored.Filled.Notes,
+                                text = stringResource(R.string.suggest_instructions),
+                                onClick = { showSystemPromptDialog = true },
+                            )
+                        }
                     }
                 } else {
                     Box(modifier = Modifier.fillMaxSize()) {
@@ -815,7 +853,12 @@ fun ChatScreen(
                             }
                             if (showStreamingBubble) {
                                 item(key = ChatListKeys.STREAMING) {
-                                    MessageBubble(
+                                    if (imageProgress != null) {
+                                        ImageGenerationCard(
+                                            progress = imageProgress!!,
+                                            onStop = { viewModel.stopGeneration() },
+                                        )
+                                    } else                                     MessageBubble(
                                         message = com.warped.domain.model.ChatMessage(
                                             role = Role.ASSISTANT,
                                             content = transcript.streamingContent,
@@ -912,27 +955,43 @@ fun ChatScreen(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp)
                         )
                     }
-                    if (speechAvailable && (connection.selectedLocalModelId != null || connection.selectedRemoteModelId != null)) {
-                        androidx.compose.material3.FilterChip(
-                            selected = handsFree,
-                            onClick = onHandsFreeClick,
-                            label = {
-                                Text(
-                                    stringResource(
-                                        if (handsFree && isListening) R.string.hands_free_listening
-                                        else R.string.hands_free
-                                    )
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    Icons.Filled.RecordVoiceOver,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            },
+                    // Mode chips (hands-free, image generation) — ChatGPT-style
+                    // tools right above the composer.
+                    val canHandsFree = speechAvailable &&
+                        (connection.selectedLocalModelId != null || connection.selectedRemoteModelId != null)
+                    if (canHandsFree || viewModel.imageGenSupported) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.padding(horizontal = 16.dp)
-                        )
+                        ) {
+                            if (viewModel.imageGenSupported) {
+                                androidx.compose.material3.FilterChip(
+                                    selected = imageMode,
+                                    onClick = onImageModeClick,
+                                    label = { Text(stringResource(R.string.image_mode)) },
+                                    leadingIcon = {
+                                        Icon(Icons.Outlined.Image, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    },
+                                )
+                            }
+                            if (canHandsFree) {
+                                androidx.compose.material3.FilterChip(
+                                    selected = handsFree,
+                                    onClick = onHandsFreeClick,
+                                    label = {
+                                        Text(
+                                            stringResource(
+                                                if (handsFree && isListening) R.string.hands_free_listening
+                                                else R.string.hands_free
+                                            )
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(Icons.Filled.RecordVoiceOver, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    },
+                                )
+                            }
+                        }
                     }
                     if (connection.selectedLocalModelId != null) {
                         ContextUsageBar(
@@ -969,7 +1028,8 @@ fun ChatScreen(
                     text = input.inputText,
                     textGeneration = input.inputTextGeneration,
                     isGenerating = input.isGenerating,
-                    canSend = (connection.selectedLocalModelId ?: connection.selectedRemoteModelId) != null,
+                    // Image mode needs no chat model.
+                    canSend = imageMode || (connection.selectedLocalModelId ?: connection.selectedRemoteModelId) != null,
                     onTextChange = { viewModel.updateInput(it) },
                     onSend = onSendMessage,
                     onStop = { viewModel.stopGeneration() },
@@ -1692,4 +1752,80 @@ private fun ReportContentDialog(
             androidx.compose.material3.TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
         },
     )
+}
+
+/** One starter suggestion line in the empty chat (icon + label, full-width tap target). */
+@Composable
+private fun SuggestionRow(icon: androidx.compose.ui.graphics.vector.ImageVector, text: String, onClick: () -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.medium)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 12.dp)
+    ) {
+        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(22.dp))
+        Spacer(Modifier.width(16.dp))
+        Text(text, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
+    }
+}
+
+/**
+ * In-chat feedback while an image is generated locally: an image-sized
+ * placeholder with a soft pulse, the current stage in plain words, the
+ * percentage and a Stop action — the user always sees what is happening.
+ */
+@Composable
+private fun ImageGenerationCard(progress: com.warped.data.local.imagegen.ImageProgressEstimator.View, onStop: () -> Unit) {
+    val fraction = progress.fraction
+    val animated by androidx.compose.animation.core.animateFloatAsState(fraction, label = "imgProgress")
+    val pulse = androidx.compose.animation.core.rememberInfiniteTransition(label = "imgPulse")
+    val alpha by pulse.animateFloat(
+        initialValue = 0.35f, targetValue = 0.8f,
+        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+            androidx.compose.animation.core.tween(900), androidx.compose.animation.core.RepeatMode.Reverse
+        ),
+        label = "imgPulseAlpha",
+    )
+    val stage = stringResource(
+        when (progress.stage) {
+            com.warped.data.local.imagegen.ImageProgressEstimator.Stage.ENCODE -> R.string.imagegen_stage_encode
+            com.warped.data.local.imagegen.ImageProgressEstimator.Stage.DENOISE -> R.string.imagegen_stage_denoise
+            com.warped.data.local.imagegen.ImageProgressEstimator.Stage.DECODE -> R.string.imagegen_stage_decode
+            com.warped.data.local.imagegen.ImageProgressEstimator.Stage.PREPARE -> R.string.imagegen_stage_prepare
+        }
+    )
+    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .fillMaxWidth(0.8f)
+                .aspectRatio(1f)
+                .clip(MaterialTheme.shapes.large)
+                .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = alpha))
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(
+                    Icons.Outlined.Image, contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(40.dp)
+                )
+                Spacer(Modifier.height(8.dp))
+                Text("${(animated * 100).toInt()}%", style = MaterialTheme.typography.titleMedium)
+            }
+        }
+        androidx.compose.material3.LinearProgressIndicator(
+            progress = { animated },
+            modifier = Modifier.fillMaxWidth(0.8f),
+        )
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth(0.8f)) {
+            Text(
+                stage,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(onClick = onStop) { Text(stringResource(R.string.imagegen_stop)) }
+        }
+    }
 }

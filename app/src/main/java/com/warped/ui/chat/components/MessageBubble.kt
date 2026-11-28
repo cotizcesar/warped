@@ -268,7 +268,8 @@ fun MessageBubble(
                 // PERF-03: extracted subcomposable. Decoding images lives in
                 // its own remember(dataUrl) scope so streaming-text recomposition
                 // doesn't churn the image bitmaps.
-                if (isUser && message.imageUris.isNotEmpty()) {
+                // Both roles: user attachments and locally generated images.
+                if (message.imageUris.isNotEmpty()) {
                     MessageImageStack(imageUris = message.imageUris)
                 }
 
@@ -785,12 +786,15 @@ private fun MessageImageStack(imageUris: List<String>) {    Column(verticalArran
                 Image(
                     bitmap = it.asImageBitmap(),
                     contentDescription = stringResource(R.string.cd_image_tap_enlarge),
+                    // Whole picture, never cropped: square images (generated
+                    // ones) get a square box, others keep their aspect.
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 200.dp)
+                        .fillMaxWidth(if (it.width == it.height) 0.85f else 1f)
+                        .heightIn(max = 360.dp)
+                        .aspectRatio(it.width.toFloat() / it.height.coerceAtLeast(1), matchHeightConstraintsFirst = true)
                         .clip(MaterialTheme.shapes.medium)
                         .clickable { showFullImage = true },
-                    contentScale = ContentScale.FillWidth
+                    contentScale = ContentScale.Fit
                 )
             }
         }

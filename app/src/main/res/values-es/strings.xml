@@ -655,6 +655,16 @@
     <string name="local_api_notif_starting">Iniciando la API local…</string>
     <string name="local_api_notif_running">API local en ejecución en %1$s:%2$d</string>
     <string name="local_api_notif_stop">Detener</string>
+    <string name="image_generated_caption">Imagen generada: %1$s</string>
+    <string name="image_mode">Generar imagen</string>
+    <string name="suggest_create_image">Crear una imagen</string>
+    <string name="suggest_talk">Hablar con manos libres</string>
+    <string name="suggest_instructions">Dar instrucciones a este chat</string>
+    <string name="imagegen_stage_prepare">Preparando… (se aparta el modelo de chat para liberar memoria)</string>
+    <string name="imagegen_stage_encode">Entendiendo tu descripción…</string>
+    <string name="imagegen_stage_denoise">Dibujando la imagen…</string>
+    <string name="imagegen_stage_decode">Revelando la imagen final…</string>
+    <string name="imagegen_stop">Detener</string>
     <string name="settings_section_display">Pantalla</string>
     <string name="settings_code_theme">Tema de código</string>
     <string name="settings_code_theme_desc">Esquema de colores para los bloques de código en el chat</string>

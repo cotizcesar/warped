@@ -61,6 +61,7 @@ class WordImageRunner(
         manifest.actions.forEach { a -> a.inputs.forEach { uses[it.tensor] = (uses[it.tensor] ?: 0) + 1 } }
         uses[manifest.output] = (uses[manifest.output] ?: 0) + 1
 
+        val t0 = System.nanoTime()
         manifest.actions.forEachIndexed { index, action ->
             if (cancelled) throw java.util.concurrent.CancellationException("Image generation cancelled")
             val outBuffers = action.outputs.associate { o ->
@@ -90,6 +91,7 @@ class WordImageRunner(
                 uses[b.tensor] = left
                 if (left == 0) values.remove(b.tensor)
             }
+            timber.log.Timber.d("ImageGen: action %d/%d %s done at %d ms", index + 1, manifest.actions.size, action.phase, (System.nanoTime() - t0) / 1_000_000)
             onProgress(ImageGenProgress(index + 1, manifest.actions.size, action.phase, action.step))
         }
         val out = requireNotNull(values[manifest.output]).also { it.rewind() }.asFloatBuffer()
