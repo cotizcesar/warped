@@ -10,7 +10,16 @@ import javax.inject.Singleton
 enum class BackendType { CPU, GPU, NPU }
 
 @Singleton
-class BackendDetector @Inject constructor() {
+class BackendDetector @Inject constructor(
+    /**
+     * Low-RAM (≤3 GB / Android Go) devices: prefer CPU. The GPU delegate keeps
+     * its own copy of the weights plus compile caches on top of the mmap'd
+     * file, which roughly doubles the footprint on phones that can't afford
+     * it (and Go-class GPUs gain little). GPU-only models still work: the
+     * engine's "requires one of [gpu]" error triggers EngineManager's retry.
+     */
+    private val preferCpu: Boolean = false,
+) {
 
     @Volatile
     private var cachedBackend: BackendType? = null
@@ -21,7 +30,10 @@ class BackendDetector @Inject constructor() {
         cachedBackend?.let { return it }
 
         cachedBackend = try {
-            if (isOpenCLAvailable() && isEGLAvailable()) {
+            if (preferCpu) {
+                Timber.d("BackendDetector: low-RAM device — preferring CPU backend")
+                BackendType.CPU
+            } else if (isOpenCLAvailable() && isEGLAvailable()) {
                 Timber.d("BackendDetector: GPU backend available")
                 BackendType.GPU
             } else {
@@ -37,7 +49,7 @@ class BackendDetector @Inject constructor() {
 
     /** Probe a vision-capable backend. Falls back to main backend if GPU unavailable. */
     fun probeVisionBackend(): BackendType {
-        return if (isEGLAvailable()) BackendType.GPU else BackendType.CPU
+        return if (!preferCpu && isEGLAvailable()) BackendType.GPU else BackendType.CPU
     }
 
     /** Probe an audio-capable backend. Currently always CPU (most compatible). */

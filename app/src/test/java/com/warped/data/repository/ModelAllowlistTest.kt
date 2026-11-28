@@ -37,7 +37,7 @@ class ModelAllowlistTest {
     fun `shipped asset parses with expected entries`() {
         val models = parseModelAllowlist(shippedAssetText())
 
-        assertThat(models).hasSize(64)
+        assertThat(models).hasSize(56)
         val e2b = models.first { it.name == "gemma-3n-E2B-it-int4" }
         assertThat(e2b.displayName).isEqualTo("Gemma 3n E2B IT (int4)")
         assertThat(e2b.modelFile).isEqualTo("gemma-3n-E2B-it-int4.litertlm")
@@ -128,8 +128,6 @@ class ModelAllowlistTest {
             "qwen3-8b",
             "qwen3.5-2b-vl",
             "qwen3.5-4b",
-            "gemma3-4b-it",
-            "gemma3-12b-it",
             "gemma-3n-E2B-official",
             "smolvlm2-500m",
             "llava-ov-0.5b",
@@ -139,31 +137,15 @@ class ModelAllowlistTest {
             "phi-4-mini",
             "smolllm2-360m",
             "smolllm3-3b",
-            "tinyllama-1.1b",
             "olmo-2-1b",
             "internvl3_5-1b",
             "ovis2.5-2b",
             "smolvlm2-2.2b",
-            "qwen2.5-0.5b",
             "smolllm2-135m",
-            "qwen3-14b",
             "qwen2-0.5b",
-            "parakeet-tdt-0.6b",
-            "qwen3-asr-0.6b",
-            "moonshine-tiny",
-            "whisper-tiny",
-            "kokoro-82m",
-            "matcha-tts",
-            "qwen3-emb-0.6b",
-            "qwen3-rerank-0.6b",
-            "paddleocr-vl",
-            "flux-klein-4b",
-            "z-image-turbo",
             "llama-3.2-1b",
             "llama-3.2-3b",
             "medgemma-1.5-4b",
-            "embeddinggemma-300m",
-            "functiongemma-270m",
             "gemma-4-12B-it",
             "lfm2.5-1.2b-instruct",
             "lfm2.5-1.2b-thinking",
@@ -176,12 +158,34 @@ class ModelAllowlistTest {
             "fastvlm-0.5b",
             "lfm2.5-vl-450m",
             "granite-4.0-350m",
+            "qwen3.5-0.8b-mixed48",
+            "lfm2.5-vl-450m-int4",
+            "lfm2.5-350m",
+            "lfm2-700m",
+            "lfm2.5-1.2b-thinking-int4",
+            "lfm2.5-1.2b-instruct-int4",
+            "qwen3-0.6b-int4-nothink",
+            "lfm3-1.7b",
+            "lfm2.5-vl-1.6b",
+            "ternary-bonsai-8b",
         ).inOrder()
     }
 
     @Test
     fun `comingSoon flags parse with back-compat defaults`() {
-        val models = parseModelAllowlist(shippedAssetText()).associateBy { it.name }
+        // The shipped catalog no longer carries coming-soon entries (unusable
+        // pipelines were removed 2026-11-27); the parser contract is pinned
+        // with an inline fixture instead.
+        val models = parseModelAllowlist(
+            """{"models": [
+              {"name": "qwen3-4b", "displayName": "Qwen3 4B", "modelFile": "q.litertlm",
+               "sizeInBytes": 1, "capabilities": {}},
+              {"name": "parakeet-tdt-0.6b", "displayName": "Parakeet", "modelFile": "p.litertlm",
+               "sizeInBytes": 1, "capabilities": {}, "comingSoon": true,
+               "comingSoonNote": "Needs on-device speech recognition.",
+               "comingSoonNoteEs": "Necesita reconocimiento de voz en el dispositivo."}
+            ]}"""
+        ).associateBy { it.name }
         // Regular entries default to downloadable.
         assertThat(models.getValue("qwen3-4b").comingSoon).isFalse()
         assertThat(models.getValue("qwen3-4b").comingSoonNote).isNull()
@@ -277,8 +281,6 @@ class ModelAllowlistTest {
             "qwen3-8b" to true,
             "qwen3.5-2b-vl" to true,
             "qwen3.5-4b" to true,
-            "gemma3-4b-it" to true,
-            "gemma3-12b-it" to true,
             "gemma-3n-E2B-official" to true,
             "smolvlm2-500m" to true,
 
@@ -296,7 +298,6 @@ class ModelAllowlistTest {
 
             "smolllm3-3b" to true,
 
-            "tinyllama-1.1b" to true,
 
             "olmo-2-1b" to true,
 
@@ -306,35 +307,22 @@ class ModelAllowlistTest {
 
             "smolvlm2-2.2b" to true,
 
-            "qwen2.5-0.5b" to true,
 
             "smolllm2-135m" to true,
 
-            "qwen3-14b" to true,
 
             "qwen2-0.5b" to true,
 
-            "parakeet-tdt-0.6b" to false,
 
-            "qwen3-asr-0.6b" to false,
 
-            "moonshine-tiny" to false,
 
-            "whisper-tiny" to false,
 
-            "kokoro-82m" to false,
 
-            "matcha-tts" to false,
 
-            "qwen3-emb-0.6b" to false,
 
-            "qwen3-rerank-0.6b" to false,
 
-            "paddleocr-vl" to false,
 
-            "flux-klein-4b" to false,
 
-            "z-image-turbo" to false,
 
             "llama-3.2-1b" to true,
 
@@ -342,9 +330,7 @@ class ModelAllowlistTest {
 
             "medgemma-1.5-4b" to true,
 
-            "embeddinggemma-300m" to false,
 
-            "functiongemma-270m" to false,
             "gemma-4-12B-it" to true,
 
             "lfm2.5-1.2b-instruct" to true,
@@ -369,6 +355,16 @@ class ModelAllowlistTest {
 
             "granite-4.0-350m" to true,
 
+            "qwen3.5-0.8b-mixed48" to true,
+            "lfm2.5-vl-450m-int4" to true,
+            "lfm2.5-350m" to true,
+            "lfm2-700m" to true,
+            "lfm2.5-1.2b-thinking-int4" to true,
+            "lfm2.5-1.2b-instruct-int4" to true,
+            "qwen3-0.6b-int4-nothink" to true,
+            "lfm3-1.7b" to true,
+            "lfm2.5-vl-1.6b" to true,
+            "ternary-bonsai-8b" to true,
         )
         // 3n multimodal verified; gemma-4 vision/audio docs-verified,
         // thinking docs-verified. Speculative decoding aligned to the
@@ -397,8 +393,6 @@ class ModelAllowlistTest {
             "qwen3-8b" to false,
             "qwen3.5-2b-vl" to true,
             "qwen3.5-4b" to false,
-            "gemma3-4b-it" to true,
-            "gemma3-12b-it" to true,
             "gemma-3n-E2B-official" to true,
             "smolvlm2-500m" to true,
 
@@ -416,7 +410,6 @@ class ModelAllowlistTest {
 
             "smolllm3-3b" to false,
 
-            "tinyllama-1.1b" to false,
 
             "olmo-2-1b" to false,
 
@@ -426,35 +419,22 @@ class ModelAllowlistTest {
 
             "smolvlm2-2.2b" to true,
 
-            "qwen2.5-0.5b" to false,
 
             "smolllm2-135m" to false,
 
-            "qwen3-14b" to false,
 
             "qwen2-0.5b" to false,
 
-            "parakeet-tdt-0.6b" to false,
 
-            "qwen3-asr-0.6b" to false,
 
-            "moonshine-tiny" to false,
 
-            "whisper-tiny" to false,
 
-            "kokoro-82m" to false,
 
-            "matcha-tts" to false,
 
-            "qwen3-emb-0.6b" to false,
 
-            "qwen3-rerank-0.6b" to false,
 
-            "paddleocr-vl" to false,
 
-            "flux-klein-4b" to false,
 
-            "z-image-turbo" to false,
 
             "llama-3.2-1b" to false,
 
@@ -462,9 +442,7 @@ class ModelAllowlistTest {
 
             "medgemma-1.5-4b" to true,
 
-            "embeddinggemma-300m" to false,
 
-            "functiongemma-270m" to false,
             "gemma-4-12B-it" to true,
 
             "lfm2.5-1.2b-instruct" to false,
@@ -489,6 +467,8 @@ class ModelAllowlistTest {
 
             "granite-4.0-350m" to false,
 
+            "lfm2.5-vl-450m-int4" to true,
+            "lfm2.5-vl-1.6b" to true,
         )
         val expectedAudio = mapOf(
             "gemma-3n-E2B-it-int4" to true,
@@ -507,8 +487,6 @@ class ModelAllowlistTest {
             "qwen3-8b" to false,
             "qwen3.5-2b-vl" to false,
             "qwen3.5-4b" to false,
-            "gemma3-4b-it" to false,
-            "gemma3-12b-it" to false,
             "gemma-3n-E2B-official" to true,
             "smolvlm2-500m" to false,
 
@@ -526,7 +504,6 @@ class ModelAllowlistTest {
 
             "smolllm3-3b" to false,
 
-            "tinyllama-1.1b" to false,
 
             "olmo-2-1b" to false,
 
@@ -536,35 +513,22 @@ class ModelAllowlistTest {
 
             "smolvlm2-2.2b" to false,
 
-            "qwen2.5-0.5b" to false,
 
             "smolllm2-135m" to false,
 
-            "qwen3-14b" to false,
 
             "qwen2-0.5b" to false,
 
-            "parakeet-tdt-0.6b" to false,
 
-            "qwen3-asr-0.6b" to false,
 
-            "moonshine-tiny" to false,
 
-            "whisper-tiny" to false,
 
-            "kokoro-82m" to false,
 
-            "matcha-tts" to false,
 
-            "qwen3-emb-0.6b" to false,
 
-            "qwen3-rerank-0.6b" to false,
 
-            "paddleocr-vl" to false,
 
-            "flux-klein-4b" to false,
 
-            "z-image-turbo" to false,
 
             "llama-3.2-1b" to false,
 
@@ -572,9 +536,7 @@ class ModelAllowlistTest {
 
             "medgemma-1.5-4b" to false,
 
-            "embeddinggemma-300m" to false,
 
-            "functiongemma-270m" to false,
             "gemma-4-12B-it" to true,
 
             "lfm2.5-1.2b-instruct" to false,
@@ -626,8 +588,6 @@ class ModelAllowlistTest {
             "qwen3-8b" to false,
             "qwen3.5-2b-vl" to false,
             "qwen3.5-4b" to false,
-            "gemma3-4b-it" to false,
-            "gemma3-12b-it" to false,
             "gemma-3n-E2B-official" to false,
             "smolvlm2-500m" to false,
 
@@ -645,7 +605,6 @@ class ModelAllowlistTest {
 
             "smolllm3-3b" to true,
 
-            "tinyllama-1.1b" to false,
 
             "olmo-2-1b" to false,
 
@@ -655,35 +614,22 @@ class ModelAllowlistTest {
 
             "smolvlm2-2.2b" to false,
 
-            "qwen2.5-0.5b" to false,
 
             "smolllm2-135m" to false,
 
-            "qwen3-14b" to false,
 
             "qwen2-0.5b" to false,
 
-            "parakeet-tdt-0.6b" to false,
 
-            "qwen3-asr-0.6b" to false,
 
-            "moonshine-tiny" to false,
 
-            "whisper-tiny" to false,
 
-            "kokoro-82m" to false,
 
-            "matcha-tts" to false,
 
-            "qwen3-emb-0.6b" to false,
 
-            "qwen3-rerank-0.6b" to false,
 
-            "paddleocr-vl" to false,
 
-            "flux-klein-4b" to false,
 
-            "z-image-turbo" to false,
 
             "llama-3.2-1b" to false,
 
@@ -691,9 +637,7 @@ class ModelAllowlistTest {
 
             "medgemma-1.5-4b" to false,
 
-            "embeddinggemma-300m" to false,
 
-            "functiongemma-270m" to false,
             "gemma-4-12B-it" to false,
 
             "lfm2.5-1.2b-instruct" to false,
@@ -742,8 +686,6 @@ class ModelAllowlistTest {
             "qwen3-8b" to false,
             "qwen3.5-2b-vl" to false,
             "qwen3.5-4b" to false,
-            "gemma3-4b-it" to false,
-            "gemma3-12b-it" to false,
             "gemma-3n-E2B-official" to false,
             "smolvlm2-500m" to false,
 
@@ -761,7 +703,6 @@ class ModelAllowlistTest {
 
             "smolllm3-3b" to false,
 
-            "tinyllama-1.1b" to false,
 
             "olmo-2-1b" to false,
 
@@ -771,35 +712,22 @@ class ModelAllowlistTest {
 
             "smolvlm2-2.2b" to false,
 
-            "qwen2.5-0.5b" to false,
 
             "smolllm2-135m" to false,
 
-            "qwen3-14b" to false,
 
             "qwen2-0.5b" to false,
 
-            "parakeet-tdt-0.6b" to false,
 
-            "qwen3-asr-0.6b" to false,
 
-            "moonshine-tiny" to false,
 
-            "whisper-tiny" to false,
 
-            "kokoro-82m" to false,
 
-            "matcha-tts" to false,
 
-            "qwen3-emb-0.6b" to false,
 
-            "qwen3-rerank-0.6b" to false,
 
-            "paddleocr-vl" to false,
 
-            "flux-klein-4b" to false,
 
-            "z-image-turbo" to false,
 
             "llama-3.2-1b" to false,
 
@@ -807,9 +735,7 @@ class ModelAllowlistTest {
 
             "medgemma-1.5-4b" to false,
 
-            "embeddinggemma-300m" to false,
 
-            "functiongemma-270m" to false,
             "gemma-4-12B-it" to false,
 
             "lfm2.5-1.2b-instruct" to false,
@@ -852,7 +778,7 @@ class ModelAllowlistTest {
     fun `repository exposes capability queries`() {
         val repo = repositoryBackedBy(shippedAssetText())
 
-        assertThat(repo.models).hasSize(64)
+        assertThat(repo.models).hasSize(56)
         assertThat(repo.findByModelFile("gemma-3n-E4B-it-int4.litertlm")?.name)
             .isEqualTo("gemma-3n-E4B-it-int4")
         assertThat(repo.findByModelFile("gemma-4-E4B-it.litertlm")?.name)

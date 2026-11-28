@@ -29,6 +29,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Notes
 import androidx.compose.material.icons.filled.Circle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -81,6 +82,7 @@ import com.warped.ui.chat.components.MessageBubble
 import com.warped.ui.chat.components.ModelSelectorSheet
 import com.warped.ui.chat.voice.GateState
 import com.warped.ui.components.WarpedAlertDialog
+import com.warped.ui.theme.WarpedTheme
 
 /**
  * Phase 67 (VMSG-01 full): post-grant intent distinguishing which input
@@ -107,6 +109,9 @@ fun ChatScreen(
     // 48-01 (PERF-14): each region collects ONLY its sub-state flow — never
     // the monolith. Streaming tokens recompose the list; keystrokes recompose
     // only the input bar.
+    val systemPrompt by viewModel.systemPrompt.collectAsStateWithLifecycle()
+    var showSystemPromptDialog by remember { mutableStateOf(false) }
+    val speakingMessageId by viewModel.speakingMessageId.collectAsStateWithLifecycle()
     val transcript by viewModel.transcriptState.collectAsStateWithLifecycle()
     val input by viewModel.inputState.collectAsStateWithLifecycle()
     val connection by viewModel.connectionState.collectAsStateWithLifecycle()
@@ -224,6 +229,19 @@ fun ChatScreen(
             )
         }
     }
+    // Share-in (share sheet / text selection) → draft of the visible chat.
+    // Applied at once, consumed only if this screen survives 1.5 s: a cold
+    // start passes through transient chat destinations that are replaced
+    // right away (the restored conversation then re-applies it).
+    LaunchedEffect(viewModel) {
+        viewModel.sharedText.collect { text ->
+            if (text != null) {
+                viewModel.applySharedText(text)
+                kotlinx.coroutines.delay(1_500)
+                viewModel.consumeSharedText(text)
+            }
+        }
+    }
     LaunchedEffect(transcript.conversationId) {
         val draft = viewModel.popComposerDraft(transcript.conversationId)
         // Fresh-row transition (null → newly created id, same composer
@@ -315,7 +333,10 @@ fun ChatScreen(
     if (connection.memoryWarningModel != null) {
         val model = connection.memoryWarningModel!!
         val context = androidx.compose.ui.platform.LocalContext.current
-        val info = com.warped.data.local.inference.MemoryChecker(context).getMemoryInfo()
+        // Snapshot once per dialog (binder call) — not on every recomposition.
+        val info = androidx.compose.runtime.remember(model) {
+            com.warped.data.local.inference.MemoryChecker(context).getMemoryInfo()
+        }
         WarpedAlertDialog(
             onDismissRequest = { viewModel.dismissMemoryWarning() },
             icon = {
@@ -653,7 +674,19 @@ fun ChatScreen(
                 thinkingEnabled = input.enableThinking,
                 supportsThinking = input.supportsThinking,
                 onToggleThinking = { viewModel.toggleThinking() },
+                hasSystemPrompt = systemPrompt != null,
+                onEditSystemPrompt = { showSystemPromptDialog = true },
             )
+            if (showSystemPromptDialog) {
+                SystemPromptDialog(
+                    initial = systemPrompt.orEmpty(),
+                    onDismiss = { showSystemPromptDialog = false },
+                    onSave = {
+                        viewModel.setSystemPrompt(it)
+                        showSystemPromptDialog = false
+                    },
+                )
+            }
 
             Box(modifier = Modifier.weight(1f)) {
                 if (isEmpty) {
@@ -674,7 +707,7 @@ fun ChatScreen(
                             Spacer(Modifier.height(24.dp))
                             Text(
                                 stringResource(R.string.empty_state_message),
-                                color = Color(0xFF9CA3AF),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 style = MaterialTheme.typography.titleMedium
                             )
                         }
@@ -696,7 +729,7 @@ fun ChatScreen(
                             ),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            items(transcript.messages, key = { it.id }) { message ->
+                            items(transcript.messages, key = { it.id }, contentType = { it.role }) { message ->
                                 // Phase 68 Plan 03: voice-bubble playback state.
                                 // The file-exists check is remembered per
                                 // message (VM helper, no streams) so composition
@@ -718,6 +751,8 @@ fun ChatScreen(
                                     onPlayVoice = { viewModel.toggleHistoryVoice(message) },
                                     onPauseVoice = { viewModel.pauseHistoryVoice() },
                                     onSeekVoice = { viewModel.seekHistoryVoice(it) },
+                                    isSpeaking = speakingMessageId == message.id,
+                                    onToggleSpeak = { viewModel.toggleReadAloud(message.id, message.content) },
                                 )
                             }
                             if (showStreamingBubble) {
@@ -744,7 +779,7 @@ fun ChatScreen(
                                 .background(
                                     Brush.verticalGradient(
                                         colors = listOf(
-                                            Color(0xFF1F1F1E),
+                                            MaterialTheme.colorScheme.background,
                                             Color.Transparent
                                         )
                                     )
@@ -1126,8 +1161,8 @@ private fun JumpToLatestPill(
     ) {
         Surface(
             shape = RoundedCornerShape(50),
-            color = Color(0xFFD97757),
-            contentColor = Color(0xFF1C1C1C),
+            color = MaterialTheme.colorScheme.primary,
+            contentColor = MaterialTheme.colorScheme.onPrimary,
             shadowElevation = 6.dp
         ) {
             Row(
@@ -1174,15 +1209,17 @@ private fun InlineModelSelectorBar(
     thinkingEnabled: Boolean = false,
     supportsThinking: Boolean = false,
     onToggleThinking: () -> Unit = {},
+    hasSystemPrompt: Boolean = false,
+    onEditSystemPrompt: (() -> Unit)? = null,
 ) {
-    val pillColor = if (isLocal) Color(0xFF4CAF50) else Color(0xFF2196F3)
+    val pillColor = if (isLocal) WarpedTheme.extendedColors.success else MaterialTheme.colorScheme.tertiary
     val pillText = if (isLocal) "Local" else "Net"
     val lightColor = when {
-        isLoading -> Color(0xFFFFC107)
-        trafficLight == TrafficLightState.GREEN -> Color(0xFF4CAF50)
-        trafficLight == TrafficLightState.YELLOW -> Color(0xFFFF9800)
-        trafficLight == TrafficLightState.RED -> Color(0xFFF44336)
-        else -> Color(0xFF666666)
+        isLoading -> WarpedTheme.extendedColors.warning
+        trafficLight == TrafficLightState.GREEN -> WarpedTheme.extendedColors.success
+        trafficLight == TrafficLightState.YELLOW -> WarpedTheme.extendedColors.warning
+        trafficLight == TrafficLightState.RED -> MaterialTheme.colorScheme.error
+        else -> MaterialTheme.colorScheme.outline
     }
     Surface(
         modifier = Modifier
@@ -1231,6 +1268,18 @@ private fun InlineModelSelectorBar(
                         modifier = Modifier.weight(1f)
                     )
                     Spacer(Modifier.width(8.dp))
+                    if (onEditSystemPrompt != null) {
+                        IconButton(onClick = onEditSystemPrompt, modifier = Modifier.size(40.dp)) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.Notes,
+                                contentDescription = stringResource(R.string.cd_system_prompt),
+                                tint = if (hasSystemPrompt) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(2.dp))
+                    }
                     if (supportsThinking) {
                         IconButton(
                             onClick = onToggleThinking,
@@ -1330,4 +1379,38 @@ private fun TurnStatusRow(status: TurnStatus?) {
         )
     }
     Spacer(Modifier.height(8.dp))
+}
+
+/** Per-chat instructions (system prompt), M3 dialog. Blank clears it. */
+@Composable
+private fun SystemPromptDialog(initial: String, onDismiss: () -> Unit, onSave: (String) -> Unit) {
+    var text by remember { mutableStateOf(initial) }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.system_prompt_title)) },
+        text = {
+            Column {
+                Text(
+                    stringResource(R.string.system_prompt_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(12.dp))
+                androidx.compose.material3.OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    placeholder = { Text(stringResource(R.string.system_prompt_hint)) },
+                    minLines = 3,
+                    maxLines = 8,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            androidx.compose.material3.TextButton(onClick = { onSave(text) }) { Text(stringResource(R.string.save)) }
+        },
+        dismissButton = {
+            androidx.compose.material3.TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+        },
+    )
 }

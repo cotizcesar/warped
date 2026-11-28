@@ -30,6 +30,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.warped.R
 import com.warped.domain.model.ModelCapabilities
+import com.warped.ui.theme.WarpedTheme
 
 /**
  * Icon-only capability badges (Vision / Audio / Thinking / Tools).
@@ -45,22 +46,22 @@ fun CapabilityIconRow(caps: ModelCapabilities) {
         if (caps.vision) CapabilityIconBadge(
             icon = rememberVectorPainter(image = Icons.Filled.Visibility),
             contentDescription = stringResource(R.string.badge_vision),
-            color = Color(0xFF64B5F6)
+            color = MaterialTheme.colorScheme.secondary
         )
         if (caps.audio) CapabilityIconBadge(
             icon = rememberVectorPainter(image = Icons.Filled.Audiotrack),
             contentDescription = stringResource(R.string.badge_audio),
-            color = Color(0xFF4CAF50)
+            color = WarpedTheme.extendedColors.success
         )
         if (caps.reasoning) CapabilityIconBadge(
             icon = painterResource(id = com.warped.R.drawable.neurology_24),
             contentDescription = stringResource(R.string.badge_thinking),
-            color = Color(0xFFFF9800)
+            color = MaterialTheme.colorScheme.primary
         )
         if (caps.tools) CapabilityIconBadge(
             icon = rememberVectorPainter(image = Icons.Filled.Build),
             contentDescription = stringResource(R.string.badge_tools),
-            color = Color(0xFF2196F3)
+            color = MaterialTheme.colorScheme.tertiary
         )
     }
 }
@@ -149,22 +150,22 @@ private fun CapabilityTableRow(
             painter = icon,
             contentDescription = null,
             modifier = Modifier.size(20.dp),
-            tint = Color(0xFF9CA3AF)
+            tint = MaterialTheme.colorScheme.onSurfaceVariant
         )
         Spacer(Modifier.width(12.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.bodyMedium,
-            color = Color(0xFFECECEC),
+            color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.weight(1f)
         )
         Text(
             text = status,
             style = MaterialTheme.typography.bodyMedium,
-            color = Color(0xFF9CA3AF)
+            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
     if (showDivider) {
-        HorizontalDivider(color = Color(0xFF3A3A38), thickness = 0.5.dp)
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
     }
 }

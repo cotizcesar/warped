@@ -140,7 +140,7 @@ fun ChatInputBar(
     // Single gate for the entire bar: generating, no model, or loading.
     val inputLocked = isGenerating || !canSend || isLoadingModel
     Surface(
-        color = Color(0xFF2B2B29),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
         shape = MaterialTheme.shapes.extraLarge,
         // Halo shadow hugging the rounded bar (user decision 2026-10-03):
         // small elevation so the blur reads around the pill, never as a
@@ -377,7 +377,7 @@ fun ChatInputBar(
                                     if (attachedDocName != null) R.string.doc_reader_replace
                                     else R.string.doc_reader_attach
                                 ),
-                                tint = Color.White.copy(alpha = 0.6f),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(24.dp),
                             )
                         }
@@ -500,10 +500,10 @@ fun ChatInputBar(
                     ) {
                         if (isListening) {
                             Icon(Icons.Filled.Stop, stringResource(R.string.cd_stop_listening),
-                                tint = Color.White, modifier = Modifier.size(24.dp))
+                                tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(24.dp))
                         } else {
                             Icon(painterResource(id = R.drawable.speech_to_text_24), stringResource(R.string.cd_dictate),
-                                tint = Color.White.copy(alpha = 0.6f), modifier = Modifier.size(24.dp))
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(24.dp))
                         }
                     }
                     Spacer(Modifier.width(8.dp))
@@ -562,7 +562,7 @@ fun ChatInputBar(
                             )
                         ) {
                             Icon(painterResource(id = R.drawable.mic_24), stringResource(R.string.voice_msg_record),
-                                tint = Color.White.copy(alpha = 0.6f), modifier = Modifier.size(24.dp))
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(24.dp))
                         }
                         }
                     }
@@ -577,7 +577,7 @@ fun ChatInputBar(
                 // draft) — empty input shows no send affordance at all.
                 if (isGenerating) {
                     IconButton(onClick = onStop, modifier = Modifier.size(40.dp)) {
-                        Icon(Icons.Filled.Stop, stringResource(R.string.cd_stop), tint = Color.White, modifier = Modifier.size(24.dp))
+                        Icon(Icons.Filled.Stop, stringResource(R.string.cd_stop), tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(24.dp))
                     }
                 } else {
                     val hasContent = text.isNotBlank() || attachedImages.isNotEmpty() || attachedDocName != null || hasVoiceClip
@@ -587,7 +587,7 @@ fun ChatInputBar(
                             modifier = Modifier.size(40.dp),
                             colors = IconButtonDefaults.iconButtonColors(
                                 containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = Color.White
+                                contentColor = MaterialTheme.colorScheme.onPrimary
                             )
                         ) {
                             Icon(Icons.Filled.ArrowUpward, stringResource(R.string.cd_send), modifier = Modifier.size(24.dp))
@@ -756,7 +756,7 @@ private fun AttachMenuButton(
             Icon(
                 painterResource(id = R.drawable.add_24),
                 stringResource(R.string.attach_menu_content_desc),
-                tint = Color.White.copy(alpha = 0.6f),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(24.dp),
             )
         }
@@ -766,10 +766,10 @@ private fun AttachMenuButton(
                 onDismissRequest = { expanded = false },
             ) {
                 Surface(
-                    // Same look as the input bar itself (Color 0xFF2B2B29,
+                    // Same look as the input bar itself (surfaceContainerHigh,
                     // extraLarge) so the menu reads as its extension.
                     shape = MaterialTheme.shapes.extraLarge,
-                    color = Color(0xFF2B2B29),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     tonalElevation = 2.dp,
                     shadowElevation = 8.dp,
                 ) {

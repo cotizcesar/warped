@@ -7,12 +7,21 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.warped.data.local.preferences.AdvancedPreferences
+import com.warped.domain.model.ThemeMode
+import com.warped.ui.theme.isDark
 import com.warped.ui.navigation.WarpedNavGraph
 import com.warped.ui.theme.WarpedTheme
 import dagger.hilt.android.AndroidEntryPoint
+import javax.inject.Inject
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
+    @Inject lateinit var advancedPreferences: AdvancedPreferences
+    @Inject lateinit var sharedTextInbox: com.warped.util.SharedTextInbox
+
     override fun onCreate(savedInstanceState: Bundle?) {
         // No splashscreen-compat (removed 3.1.1): core-splashscreen calls
         // the API-35-deprecated Window.setStatusBarColor /
@@ -22,12 +31,39 @@ class MainActivity : ComponentActivity() {
         // launch straight into content over windowBackground.
         super.onCreate(savedInstanceState)
         requestNotificationPermissionIfNeeded()
+        handleSharedText(intent)
         enableEdgeToEdge()
         setContent {
-            WarpedTheme {
+            // Initial values match the historical default (dark, brand palette)
+            // so the first frame never flashes a different theme.
+            val themeMode by advancedPreferences.themeMode
+                .collectAsStateWithLifecycle(initialValue = ThemeMode.DARK)
+            val dynamicColor by advancedPreferences.dynamicColorEnabled
+                .collectAsStateWithLifecycle(initialValue = false)
+            WarpedTheme(darkTheme = themeMode.isDark(), dynamicColor = dynamicColor) {
                 WarpedNavGraph()
             }
         }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        handleSharedText(intent)
+    }
+
+    /** Text shared from another app (share sheet or text-selection menu) → chat draft. */
+    private fun handleSharedText(intent: android.content.Intent?) {
+        intent ?: return
+        val text = when (intent.action) {
+            android.content.Intent.ACTION_SEND ->
+                if (intent.type?.startsWith("text/") == true) {
+                    intent.getStringExtra(android.content.Intent.EXTRA_TEXT)
+                } else null
+            android.content.Intent.ACTION_PROCESS_TEXT ->
+                intent.getCharSequenceExtra(android.content.Intent.EXTRA_PROCESS_TEXT)?.toString()
+            else -> null
+        }
+        sharedTextInbox.offer(text)
     }
 
     private fun requestNotificationPermissionIfNeeded() {

@@ -16,10 +16,10 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.warped.R
+import com.warped.ui.theme.WarpedTheme
 import com.warped.data.local.download.DownloadState
 
 /**
@@ -104,7 +104,7 @@ fun ActiveDownloadContent(
                     formatFileSize(download.totalBytes)
                 ),
                 style = MaterialTheme.typography.bodySmall,
-                color = Color(0xFFFF9800)
+                color = WarpedTheme.extendedColors.warning
             )
             if (download.stopReasonCopy != null) {
                 Spacer(Modifier.height(4.dp))

@@ -122,6 +122,7 @@ class LocalMountRecoveryTest {
         every { engineManager.scheduleUnload() } just Runs
         every { memoryChecker.shouldWarn(any()) } returns false
         every { memoryChecker.canLoadModel(any()) } returns true
+        every { memoryChecker.canLoadModel(any(), any()) } returns true
         every { advancedPreferences.syntaxTheme } returns flowOf(SyntaxTheme.MONOKAI)
         every { advancedPreferences.codeFontScale } returns flowOf(1.0f)
         every { advancedPreferences.thinkingEnabled } returns flowOf(false)
@@ -176,6 +177,35 @@ class LocalMountRecoveryTest {
         // The missing file is never mounted (the init-time auto-pick may
         // still mark it pending — that path never mounts).
         verify(exactly = 0) { f.activeModelSelection.markLocalLoading(any()) }
+    }
+
+    @Test
+    fun `low-RAM phone opening a chat selects its model but does not mount it`() = runTest {
+        // Owner decision 2026-11-27: on ≤3 GB devices the model loads on the
+        // first send, never just because a chat (or the app) was opened.
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val path = File(tempDir, "m.litertlm").apply { writeText("fake") }.absolutePath
+        val f = build(models = listOf(model(path)))
+        every { f.engineManager.isLowRamDevice() } returns true
+        coEvery { f.chatRepository.loadConversation(11) } returns (
+            Conversation(
+                id = 11,
+                title = "chat",
+                providerType = ProviderType.LITE_RT_LM,
+                endpointId = 0,
+                modelId = path,
+                createdAt = java.time.Instant.EPOCH,
+                updatedAt = java.time.Instant.EPOCH,
+            ) to emptyList()
+            )
+        advanceUntilIdle()
+
+        f.vm.selectConversation(11)
+        advanceUntilIdle()
+
+        verify { f.activeModelSelection.selectLocalPending(path) }
+        verify(exactly = 0) { f.activeModelSelection.markLocalLoading(any()) }
+        verify(exactly = 0) { f.engineManager.switchToLiteRT(any()) }
     }
 
     @Test

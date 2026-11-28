@@ -290,6 +290,13 @@ dependencies {
 }
 
 tasks.withType<Test> {
+    // LiteRT-LM 0.20.0 ships class files built for Java 25 (major 69). D8
+    // handles them for the APK, but JVM unit tests load them directly, so
+    // tests run on a Java 25 launcher (auto-provisioned via foojay). Bytecode
+    // target stays 17 and the Gradle daemon stays on 21.
+    javaLauncher.set(
+        javaToolchains.launcherFor { languageVersion.set(JavaLanguageVersion.of(25)) }
+    )
     useJUnitPlatform {
         // 2026-10-04 sub-minute dev loop: -Pfast skips @Tag("slow")
         // (loopback-socket/timeout tests). Default and CI run everything.

@@ -7,7 +7,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -27,7 +29,21 @@ fun EndpointsScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
+    val snackbarHostState = remember { SnackbarHostState() }
+    val dismissLabel = stringResource(R.string.dismiss)
+    val error = uiState.error
+    LaunchedEffect(error) {
+        if (error == null) return@LaunchedEffect
+        val result = snackbarHostState.showSnackbar(
+            message = error,
+            actionLabel = dismissLabel,
+            duration = SnackbarDuration.Indefinite,
+        )
+        if (result == SnackbarResult.ActionPerformed) viewModel.dismissForm()
+    }
+
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = { Text(stringResource(R.string.endpoints_title)) },
@@ -90,19 +106,6 @@ fun EndpointsScreen(
                         onActivate = { viewModel.activateEndpoint(endpoint.id) }
                     )
                 }
-            }
-        }
-
-        if (uiState.error != null) {
-            Snackbar(
-                modifier = Modifier.padding(16.dp),
-                action = {
-                    TextButton(onClick = { viewModel.dismissForm() }) {
-                        Text(stringResource(R.string.dismiss))
-                    }
-                }
-            ) {
-                Text(uiState.error ?: "")
             }
         }
     }

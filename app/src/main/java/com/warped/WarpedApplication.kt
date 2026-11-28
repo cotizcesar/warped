@@ -61,8 +61,11 @@ class WarpedApplication : Application(), Configuration.Provider, SingletonImageL
             .build()
         return ImageLoader.Builder(context)
             .memoryCache {
+                // Thumbnails only (64dp OG cards): a fixed small cap. 25% of
+                // the largeHeap budget was tens of MB competing with the model.
+                val lowRam = com.warped.data.local.inference.LowRamDevice.isLowRam(context)
                 MemoryCache.Builder()
-                    .maxSizePercent(context, 0.25)
+                    .maxSizeBytes(if (lowRam) 8L * 1024 * 1024 else 24L * 1024 * 1024)
                     .build()
             }
             .diskCache {

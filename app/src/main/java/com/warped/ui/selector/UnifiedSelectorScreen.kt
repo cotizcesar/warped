@@ -15,7 +15,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.warped.R
@@ -29,9 +28,9 @@ import com.warped.domain.model.ModelCapabilities
 import com.warped.domain.model.ProviderType
 import com.warped.ui.components.WarpedAlertDialog
 import com.warped.ui.components.ModelParamsDialog
-import com.warped.ui.theme.WarpedAccent
 import com.warped.ui.endpoints.components.EndpointForm
 import com.warped.domain.model.GenerationParameters
+import com.warped.ui.theme.WarpedTheme
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -58,7 +57,21 @@ fun UnifiedSelectorScreen(
         )
     }
 
+    val snackbarHostState = remember { SnackbarHostState() }
+    val dismissLabel = stringResource(R.string.dismiss)
+    val error = uiState.error
+    LaunchedEffect(error) {
+        if (error == null) return@LaunchedEffect
+        val result = snackbarHostState.showSnackbar(
+            message = error,
+            actionLabel = dismissLabel,
+            duration = SnackbarDuration.Indefinite,
+        )
+        if (result == SnackbarResult.ActionPerformed) viewModel.clearError()
+    }
+
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = { Text(if (isEndpointFormOpen) stringResource(R.string.connect_api_title) else stringResource(R.string.models_title_endpoints)) },
@@ -113,9 +126,9 @@ fun UnifiedSelectorScreen(
                             modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            Text(stringResource(R.string.no_models_endpoints_yet), style = MaterialTheme.typography.bodyLarge, color = Color(0xFF9CA3AF))
+                            Text(stringResource(R.string.no_models_endpoints_yet), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Spacer(Modifier.height(8.dp))
-                            Text(stringResource(R.string.models_empty_hint), style = MaterialTheme.typography.bodySmall, color = Color(0xFF9CA3AF))
+                            Text(stringResource(R.string.models_empty_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Spacer(Modifier.height(16.dp))
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -123,12 +136,11 @@ fun UnifiedSelectorScreen(
                             ) {
                                 Button(
                                     onClick = onOpenHuggingFace,
-                                    colors = ButtonDefaults.buttonColors(containerColor = WarpedAccent),
-                                    shape = RoundedCornerShape(8.dp)
-                                ) { Text(stringResource(R.string.models_empty_download_cta), color = Color.White) }
+                                    shape = MaterialTheme.shapes.small
+                                ) { Text(stringResource(R.string.models_empty_download_cta)) }
                                 OutlinedButton(
                                     onClick = { viewModel.showEndpointForm() },
-                                    shape = RoundedCornerShape(8.dp)
+                                    shape = MaterialTheme.shapes.small
                                 ) { Text(stringResource(R.string.models_empty_add_endpoint_cta)) }
                             }
                         }
@@ -157,7 +169,7 @@ fun UnifiedSelectorScreen(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(stringResource(R.string.local_models), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                             Spacer(Modifier.width(8.dp))
-                            Text("${uiState.localModels.size}", style = MaterialTheme.typography.labelMedium, color = Color(0xFF9CA3AF))
+                            Text("${uiState.localModels.size}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         IconButton(onClick = onOpenHuggingFace) {
                             Icon(Icons.Filled.Add, stringResource(R.string.cd_add_model), tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
@@ -167,7 +179,7 @@ fun UnifiedSelectorScreen(
 
                 if (uiState.localModels.isEmpty()) {
                     item(key = "local-empty") {
-                        Text(stringResource(R.string.selector_no_local), style = MaterialTheme.typography.bodySmall, color = Color(0xFF6B7280), modifier = Modifier.padding(vertical = 8.dp))
+                        Text(stringResource(R.string.selector_no_local), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 8.dp))
                     }
                 }
 
@@ -189,7 +201,7 @@ fun UnifiedSelectorScreen(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(stringResource(R.string.endpoints_title), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                             Spacer(Modifier.width(8.dp))
-                            Text("${uiState.endpoints.size}", style = MaterialTheme.typography.labelMedium, color = Color(0xFF9CA3AF))
+                            Text("${uiState.endpoints.size}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         IconButton(onClick = { viewModel.showEndpointForm() }) {
                             Icon(Icons.Filled.Add, stringResource(R.string.cd_add_endpoint), tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
@@ -210,15 +222,6 @@ fun UnifiedSelectorScreen(
                     }
                 }
             }
-        }
-
-        if (uiState.error != null) {
-            Snackbar(
-                modifier = Modifier.padding(16.dp),
-                action = {
-                    TextButton(onClick = { viewModel.clearError() }) { Text(stringResource(R.string.dismiss)) }
-                }
-            ) { Text(uiState.error ?: "") }
         }
     }
 }
@@ -265,7 +268,7 @@ private fun LocalModelSelectorCard(
         onParams = onEditParams,
         trailingActions = {
             IconButton(onClick = { showDeleteConfirm = true }) {
-                Icon(Icons.Filled.Delete, stringResource(R.string.delete), tint = Color(0xFF6B7280), modifier = Modifier.size(18.dp))
+                Icon(Icons.Filled.Delete, stringResource(R.string.delete), tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
             }
         }
     )
@@ -300,8 +303,8 @@ private fun EndpointSelectorCard(
 
     Card(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF2B2B29)),
-        shape = RoundedCornerShape(12.dp)
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+        shape = MaterialTheme.shapes.medium
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -314,7 +317,7 @@ private fun EndpointSelectorCard(
                     }
                 }
                 IconButton(onClick = onEdit) {
-                    Icon(Icons.Filled.Edit, stringResource(R.string.edit), tint = Color(0xFF9CA3AF), modifier = Modifier.size(18.dp))
+                    Icon(Icons.Filled.Edit, stringResource(R.string.edit), tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                 }
                 IconButton(onClick = { showDeleteConfirm = true }) {
                     Icon(Icons.Filled.Delete, stringResource(R.string.delete), tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
@@ -328,17 +331,16 @@ private fun EndpointSelectorCard(
                 Button(
                     onClick = onUseInChat,
                     modifier = Modifier.fillMaxWidth(),
-                    colors = ButtonDefaults.buttonColors(containerColor = WarpedAccent),
-                    shape = RoundedCornerShape(8.dp)
+                    shape = MaterialTheme.shapes.small
                 ) {
-                    Text(stringResource(R.string.use_in_chat), color = Color.White)
+                    Text(stringResource(R.string.use_in_chat))
                 }
             } else {
                 Spacer(Modifier.height(8.dp))
                 Text(
                     stringResource(R.string.selector_no_model),
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFF9CA3AF)
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
@@ -349,13 +351,13 @@ private fun EndpointSelectorCard(
 private fun ModelMetaChip(text: String) {
     Surface(
         shape = RoundedCornerShape(6.dp),
-        color = Color.White.copy(alpha = 0.08f)
+        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
     ) {
         Text(
             text,
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
             style = MaterialTheme.typography.labelSmall,
-            color = Color(0xFF9CA3AF),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             fontSize = 11.sp
         )
     }
@@ -369,8 +371,8 @@ private fun DownloadCard(
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF2B2B29)),
-        shape = RoundedCornerShape(12.dp)
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+        shape = MaterialTheme.shapes.medium
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Text(download.fileName.substringAfterLast("/"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -390,7 +392,7 @@ private fun DownloadCard(
                     formatFileSize(download.downloadedBytes),
                     formatFileSize(download.totalBytes)
                 ),
-                    style = MaterialTheme.typography.bodySmall, color = Color(0xFFFF9800))
+                    style = MaterialTheme.typography.bodySmall, color = WarpedTheme.extendedColors.warning)
                 Spacer(Modifier.height(8.dp))
                 OutlinedButton(onClick = onDeleteIncomplete) { Text(stringResource(R.string.delete)) }
             } else {

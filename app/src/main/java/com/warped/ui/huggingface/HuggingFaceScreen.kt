@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Audiotrack
@@ -46,7 +45,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -60,7 +58,6 @@ import com.warped.ui.components.ActiveDownloadContent
 import com.warped.ui.components.CapabilityIconBadge
 import com.warped.ui.components.WarpedAlertDialog
 import com.warped.ui.components.formatFileSize
-import com.warped.ui.theme.WarpedAccent
 
 /**
  * Phase 49 (DEL-05): static model catalog.
@@ -128,8 +125,16 @@ fun HuggingFaceScreen(
             // entries (curated in the allowlist) get their own top section
             // with the same cards/actions — excluded below so each model
             // renders exactly once.
-            val recommended = remember(viewModel.models) {
-                viewModel.models.filter { it.recommended && !it.comingSoon }
+            // Device-aware: on 2–3 GB phones recommend what can actually load.
+            val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
+            val (deviceTotalGb, lowRam) = remember {
+                val am = appContext.getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+                val info = android.app.ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
+                (info.totalMem / (1024f * 1024f * 1024f)) to
+                    com.warped.data.local.inference.LowRamDevice.isLowRam(appContext)
+            }
+            val recommended = remember(viewModel.models, deviceTotalGb, lowRam) {
+                com.warped.domain.model.LowRamCatalog.recommendedFor(viewModel.models, deviceTotalGb, lowRam)
             }
             val rest = remember(viewModel.models, recommended) {
                 viewModel.models.filter { it !in recommended }
@@ -221,7 +226,7 @@ private fun CatalogSectionHeader(title: String, count: Int) {
         Text(
             text = "$count",
             style = MaterialTheme.typography.labelMedium,
-            color = Color(0xFF9CA3AF)
+            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
 }
@@ -374,7 +379,7 @@ private fun CatalogModelCard(
                 // actions — their pipeline doesn't exist in the app yet.
                 // Never downloadable, never deletable, never usable.
                 Surface(
-                    shape = RoundedCornerShape(8.dp),
+                    shape = MaterialTheme.shapes.small,
                     color = MaterialTheme.colorScheme.surfaceContainerHighest,
                 ) {
                     Text(

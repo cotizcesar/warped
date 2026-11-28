@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import timber.log.Timber
 import java.io.File
 import java.util.UUID
@@ -61,10 +62,15 @@ class ModelDownloadManager @Inject constructor(
         get() = File(context.filesDir, "models").also { it.mkdirs() }
 
     // Map to store active work IDs keyed by modelId
-    private val activeWorkIds = mutableMapOf<String, UUID>()
+    // Touched from Main (UI calls, LiveData callbacks) and IO (resume) —
+    // concurrent maps avoid torn writes.
+    private val activeWorkIds = java.util.concurrent.ConcurrentHashMap<String, UUID>()
 
     // Map to store LiveData observers for cleanup
-    private val workObservers = mutableMapOf<UUID, Observer<WorkInfo?>>()
+    // getWorkInfoByIdLiveData() returns a NEW LiveData per call, so the
+    // exact instance observed must be kept to be able to remove the observer.
+    private val workObservers =
+        java.util.concurrent.ConcurrentHashMap<UUID, Pair<androidx.lifecycle.LiveData<WorkInfo?>, Observer<WorkInfo?>>>()
 
     fun hasEnoughStorage(requiredBytes: Long): Boolean {
         val stat = StatFs(context.filesDir.absolutePath)
@@ -226,7 +232,12 @@ class ModelDownloadManager @Inject constructor(
 
             workManager.enqueue(workRequest)
             activeWorkIds[modelId] = workRequest.id
-            observeWorkProgress(modelId, workRequest.id)
+            // LiveData.observeForever must run on the main thread — calling it
+            // from this IO coroutine threw IllegalStateException and crashed
+            // the app on every Resume/Retry.
+            withContext(Dispatchers.Main) {
+                observeWorkProgress(modelId, workRequest.id)
+            }
         }
     }
 
@@ -363,13 +374,15 @@ class ModelDownloadManager @Inject constructor(
                 else -> { /* BLOCKED, ENQUEUED — no action */ }
             }
         }
-        workObservers[workId] = observer
-        workManager.getWorkInfoByIdLiveData(workId).observeForever(observer)
+        val liveData = workManager.getWorkInfoByIdLiveData(workId)
+        workObservers[workId] = liveData to observer
+        liveData.observeForever(observer)
     }
 
     private fun cleanupObserver(workId: UUID) {
-        workObservers.remove(workId)?.let { observer ->
-            workManager.getWorkInfoByIdLiveData(workId).removeObserver(observer)
+        // All callers run on Main (UI actions + LiveData callbacks).
+        workObservers.remove(workId)?.let { (liveData, observer) ->
+            liveData.removeObserver(observer)
         }
     }
 

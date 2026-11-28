@@ -125,10 +125,9 @@ class ProviderRouter @Inject constructor(
      * the LM Studio helper before returning so subsequent `initialize` / `runInference`
      * calls are addressed to the right backend.
      *
-     * Currently only LM Studio is wired in. Other remote providers (OpenAI, Anthropic,
-     * Ollama, Custom) were removed in v1.8 (ENDPT-04) and the LlmModelHelper surface
-     * is not yet extended for them. They still work via [resolve] for `listModels` /
-     * `testConnection`.
+     * LM Studio uses its stateful helper (server-side model load/unload).
+     * OpenAI-compatible, Anthropic, Ollama and Custom endpoints go through
+     * [RemoteProviderHelper], a stateless adapter over their `chat()` streams.
      *
      * The `LOCAL` branch below is a mandatory exhaustive reference to the
      * deprecated legacy entry (persisted endpoints may still carry it).
@@ -142,11 +141,11 @@ class ProviderRouter @Inject constructor(
                 helper
             }
             ProviderType.LOCAL, ProviderType.LITE_RT_LM -> liteRtLmHelper.get()
-            else -> error(
-                "ProviderRouter.resolveHelper: ${endpoint.apiType} is not yet " +
-                    "supported via the LlmModelHelper surface. Use resolve() for the " +
-                    "legacy LlmProvider path."
-            )
+            // OpenAI-compatible / Anthropic / Ollama / Custom: stateless
+            // adapter over the existing streaming providers (previously a
+            // hard error on every send although the form offers them).
+            ProviderType.OPENAI, ProviderType.ANTHROPIC, ProviderType.OLLAMA, ProviderType.CUSTOM ->
+                RemoteProviderHelper(endpoint.apiType) { resolve(endpoint, modelId) }
         }
     }
 

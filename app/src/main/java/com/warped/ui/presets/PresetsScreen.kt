@@ -31,7 +31,10 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
-import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -47,7 +50,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.warped.R
@@ -58,6 +60,7 @@ import com.warped.ui.components.WarpedAlertDialog
 import com.warped.domain.model.Preset
 import com.warped.domain.model.MemoryTier
 import androidx.compose.foundation.layout.height
+import com.warped.ui.theme.WarpedTheme
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -78,7 +81,21 @@ fun PresetsScreen(
     // gesture and button identical, predictive animation free on 36.
     BackHandler(onBack = onBack)
 
+    val snackbarHostState = remember { SnackbarHostState() }
+    val dismissLabel = stringResource(R.string.dismiss)
+    val error = uiState.error
+    LaunchedEffect(error) {
+        if (error == null) return@LaunchedEffect
+        val result = snackbarHostState.showSnackbar(
+            message = error,
+            actionLabel = dismissLabel,
+            duration = SnackbarDuration.Indefinite,
+        )
+        if (result == SnackbarResult.ActionPerformed) viewModel.clearError()
+    }
+
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = {
@@ -278,15 +295,6 @@ fun PresetsScreen(
             }
         )
     }
-
-    if (uiState.error != null) {
-        Snackbar(
-            modifier = Modifier.padding(16.dp),
-            action = {
-                TextButton(onClick = { viewModel.clearError() }) { Text(stringResource(R.string.dismiss)) }
-            }
-        ) { Text(uiState.error ?: "") }
-    }
 }
 
 @Composable
@@ -403,8 +411,8 @@ fun PresetItem(
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF2B2B29)),
-        border = if (isSelected) BorderStroke(1.dp, Color(0xFFD97757)) else null
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+        border = if (isSelected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null
     ) {
         Row(
             modifier = Modifier
@@ -438,7 +446,7 @@ fun PresetItem(
 private fun FormatBadge(format: String) {
     val (color, label) = when {
         format.equals("LITERTLM", ignoreCase = true) ->
-            Color(0xFF4CAF50) to "LiteRT-LM"
+            WarpedTheme.extendedColors.success to "LiteRT-LM"
         else -> MaterialTheme.colorScheme.outline to format
     }
     Surface(
@@ -501,9 +509,9 @@ private fun SmartPresetCard(
     onApply: () -> Unit
 ) {
     val tierColor = when (tier) {
-        MemoryTier.LOW -> Color(0xFFFF9800)
-        MemoryTier.MID -> Color(0xFF2196F3)
-        MemoryTier.HIGH -> Color(0xFF4CAF50)
+        MemoryTier.LOW -> WarpedTheme.extendedColors.warning
+        MemoryTier.MID -> MaterialTheme.colorScheme.tertiary
+        MemoryTier.HIGH -> WarpedTheme.extendedColors.success
         null -> MaterialTheme.colorScheme.primary
     }
     val tierLabel = tier?.let {
@@ -519,8 +527,8 @@ private fun SmartPresetCard(
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = if (isActive) CardDefaults.cardColors(containerColor = tierColor.copy(alpha = 0.12f))
-            else CardDefaults.cardColors(containerColor = Color(0xFF2B2B29)),
-        shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp)
+            else CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+        shape = MaterialTheme.shapes.medium
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(16.dp),
@@ -547,13 +555,13 @@ private fun SmartPresetCard(
                         Spacer(Modifier.width(8.dp))
                         Surface(
                             shape = MaterialTheme.shapes.extraSmall,
-                            color = Color(0xFF4CAF50).copy(alpha = 0.2f)
+                            color = WarpedTheme.extendedColors.success.copy(alpha = 0.2f)
                         ) {
                             Text(
                                 stringResource(R.string.badge_active),
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFF4CAF50)
+                                color = WarpedTheme.extendedColors.success
                             )
                         }
                     }

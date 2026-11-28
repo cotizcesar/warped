@@ -52,8 +52,10 @@ class ThinkingConfigPassThroughTest {
     }
 
     @Test
-    fun `thinking off maps to null so engine defaults apply`() {
-        assertThat(provider().thinkingConfigFor(false)).isNull()
+    fun `thinking off maps to an explicit disabled ThinkingConfig`() {
+        // Not null: templates that think by default (Qwen3.5) otherwise put the
+        // whole reply in the thought channel (device repro 2026-11-27).
+        assertThat(provider().thinkingConfigFor(false).enableThinking).isFalse()
     }
 
     @Test

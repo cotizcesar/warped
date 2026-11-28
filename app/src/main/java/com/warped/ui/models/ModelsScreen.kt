@@ -36,8 +36,8 @@ import com.warped.domain.model.LocalModel
 import com.warped.ui.endpoints.components.EndpointForm
 import com.warped.ui.components.ActiveDownloadContent
 import com.warped.ui.components.WarpedAlertDialog
-import com.warped.ui.theme.WarpedAccent
 import com.warped.ui.components.formatFileSize
+import com.warped.ui.theme.WarpedTheme
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -85,8 +85,8 @@ fun ModelsScreen(
             text = {
                 val model = showMemoryWarning!!
                 val context = androidx.compose.ui.platform.LocalContext.current
-                val checker = MemoryChecker(context)
-                val memInfo = checker.getMemoryInfo()
+                // Snapshot once per dialog (binder call) — not per recomposition.
+                val memInfo = androidx.compose.runtime.remember(model) { MemoryChecker(context).getMemoryInfo() }
                 val neededMB = model.sizeBytes / (1024 * 1024)
                 val availableMB = memInfo.availableBytes / (1024 * 1024)
                 Text(
@@ -255,9 +255,9 @@ fun ModelsScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier.padding(horizontal = 32.dp)
                     ) {
-                        Text(stringResource(R.string.no_models_endpoints_yet), style = MaterialTheme.typography.bodyLarge, color = Color(0xFF9CA3AF))
+                        Text(stringResource(R.string.no_models_endpoints_yet), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Spacer(Modifier.height(8.dp))
-                        Text(stringResource(R.string.models_empty_hint), style = MaterialTheme.typography.bodySmall, color = Color(0xFF9CA3AF))
+                        Text(stringResource(R.string.models_empty_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Spacer(Modifier.height(16.dp))
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -265,12 +265,11 @@ fun ModelsScreen(
                         ) {
                             Button(
                                 onClick = onOpenHuggingFace,
-                                colors = ButtonDefaults.buttonColors(containerColor = WarpedAccent),
-                                shape = RoundedCornerShape(8.dp)
-                            ) { Text(stringResource(R.string.models_empty_download_cta), color = Color.White) }
+                                shape = MaterialTheme.shapes.small
+                            ) { Text(stringResource(R.string.models_empty_download_cta)) }
                             OutlinedButton(
                                 onClick = { viewModel.showEndpointForm() },
-                                shape = RoundedCornerShape(8.dp)
+                                shape = MaterialTheme.shapes.small
                             ) { Text(stringResource(R.string.models_empty_add_endpoint_cta)) }
                         }
                     }
@@ -377,8 +376,8 @@ fun ModelCard(
 
     Card(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF2B2B29)),
-        shape = RoundedCornerShape(12.dp)
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+        shape = MaterialTheme.shapes.medium
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(
@@ -415,13 +414,12 @@ fun ModelCard(
                 Button(
                     onClick = onLoad,
                     modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD97757)),
-                    shape = RoundedCornerShape(8.dp)
-                ) { Text(stringResource(R.string.use_in_chat), color = Color.White) }
+                    shape = MaterialTheme.shapes.small
+                ) { Text(stringResource(R.string.use_in_chat)) }
                 OutlinedButton(
                     onClick = { showDeleteConfirm = true },
                     modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(8.dp),
+                    shape = MaterialTheme.shapes.small,
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
                 ) {
                     Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -437,13 +435,13 @@ fun ModelCard(
 private fun ModelMetaChip(text: String) {
     Surface(
         shape = RoundedCornerShape(6.dp),
-        color = Color.White.copy(alpha = 0.08f)
+        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
     ) {
         Text(
             text,
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
             style = MaterialTheme.typography.labelSmall,
-            color = Color(0xFF9CA3AF),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             fontSize = 11.sp
         )
     }
@@ -451,7 +449,7 @@ private fun ModelMetaChip(text: String) {
 
 @Composable
 private fun ModelFormatBadge(format: String) {
-    val color = Color(0xFF4CAF50)
+    val color = WarpedTheme.extendedColors.success
     val label = "LiteRT"
     Surface(
         shape = RoundedCornerShape(6.dp),
@@ -478,8 +476,8 @@ private fun DownloadCard(
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF2B2B29)),
-        shape = RoundedCornerShape(12.dp)
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+        shape = MaterialTheme.shapes.medium
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             ActiveDownloadContent(
@@ -525,8 +523,8 @@ private fun DeployedEndpointCard(
 
     Card(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF2B2B29)),
-        shape = RoundedCornerShape(12.dp)
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+        shape = MaterialTheme.shapes.medium
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Text(endpoint.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -539,7 +537,7 @@ private fun DeployedEndpointCard(
             Text(
                 endpoint.url,
                 style = MaterialTheme.typography.bodySmall,
-                color = Color(0xFF9CA3AF)
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -547,11 +545,10 @@ private fun DeployedEndpointCard(
                     onClick = onUseInChat,
                     enabled = endpoint.modelId != null,
                     modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD97757)),
-                    shape = RoundedCornerShape(8.dp)
-                ) { Text(stringResource(R.string.use_in_chat), color = Color.White) }
+                    shape = MaterialTheme.shapes.small
+                ) { Text(stringResource(R.string.use_in_chat)) }
                 IconButton(onClick = onEdit) {
-                    Icon(Icons.Filled.Edit, stringResource(R.string.edit), tint = Color(0xFF9CA3AF))
+                    Icon(Icons.Filled.Edit, stringResource(R.string.edit), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 IconButton(onClick = { showDeleteConfirm = true }) {
                     Icon(Icons.Filled.Delete, stringResource(R.string.delete), tint = MaterialTheme.colorScheme.error)

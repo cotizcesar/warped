@@ -7,7 +7,6 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -47,8 +46,6 @@ import com.warped.R
 import com.warped.domain.model.DOCUMENT_SOURCE_PREFIX
 import com.warped.domain.model.GroundedSource
 import com.warped.domain.model.isDocumentSource
-import com.warped.ui.theme.OgCardDark
-import com.warped.ui.theme.OgShimmer
 import java.net.URI
 
 /**
@@ -89,11 +86,7 @@ fun OgSourceCard(
         ?: faviconFallbackUrl(source.url)?.let(::gatedHttpImageUrl)
     var imageFailed by remember(gatedImage) { mutableStateOf(false) }
     val showThumb = gatedImage != null && !imageFailed
-    val container = if (isSystemInDarkTheme()) {
-        OgCardDark
-    } else {
-        MaterialTheme.colorScheme.surfaceVariant
-    }
+    val container = MaterialTheme.colorScheme.surfaceContainerHigh
     val previewCd = stringResource(R.string.cd_source_preview, number, displayTitle)
     val openBrowserCd = stringResource(R.string.cd_open_in_browser)
 
@@ -178,7 +171,7 @@ fun OgSourceCard(
  * Sources-carousel compact card (fixed 272dp width) with the same locked
  * two-column layout as [OgSourceCard]: left thumb (tap → browser), right
  * Title (max 1 line) + description + URL last (1 line, dimmed). Same container colors
- * ([OgCardDark] dark / M3 surfaceVariant light — zero new color constants,
+ * (M3 surfaceContainerHigh in every theme — zero new color constants,
  * zero purple). No [N] badge, no open icon.
  *
  * Tap rules mirror [OgSourceCard]: whole-card tap opens the preview sheet;
@@ -208,11 +201,7 @@ fun CompactSourceCard(
         ?: faviconFallbackUrl(source.url)?.let(::gatedHttpImageUrl)
     var imageFailed by remember(gatedImage) { mutableStateOf(false) }
     val showThumb = gatedImage != null && !imageFailed
-    val container = if (isSystemInDarkTheme()) {
-        OgCardDark
-    } else {
-        MaterialTheme.colorScheme.surfaceVariant
-    }
+    val container = MaterialTheme.colorScheme.surfaceContainerHigh
     val previewCd = stringResource(R.string.cd_preview_source, number)
     val openBrowserCd = stringResource(R.string.cd_open_in_browser)
 
@@ -326,7 +315,7 @@ internal fun OgThumb(
         Box(
             Modifier
                 .matchParentSize()
-                .background(OgShimmer.copy(alpha = pulse)),
+                .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = pulse)),
         )
         AsyncImage(
             model = imageUrl,

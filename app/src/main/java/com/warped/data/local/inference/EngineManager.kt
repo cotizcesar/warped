@@ -37,6 +37,9 @@ class EngineManager @Inject constructor(
     private val allowlist: ModelAllowlistRepository,
 ) {
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** An unload nulled [activeEngine] but its native close hasn't run yet. */
+    private val pendingAsyncClose = java.util.concurrent.atomic.AtomicBoolean(false)
     private var activeEngine: ActiveEngine? = null
 
     /**
@@ -76,11 +79,59 @@ class EngineManager @Inject constructor(
         }
     }
 
+    /**
+     * Tiny models (< [TINY_MODEL_CPU_BYTES]) always run on CPU. Device
+     * evidence (Pixel 8, 2026-11-27): Gemma 3 270M on the GPU delegate emits
+     * only `<unusedNN>` garbage and takes ~15 s to init; on CPU it inits in
+     * 0.3 s and answers correctly. GPU buys nothing at this size. A model
+     * that strictly requires GPU still gets it via the constraint retry.
+     */
+    private fun backendFor(sourceFile: File): BackendType {
+        val probed = backendDetector.probeBackend()
+        val size = sourceFile.length()
+        return if (probed == BackendType.GPU && size in 1 until TINY_MODEL_CPU_BYTES) {
+            Timber.d("EngineManager: tiny model (${size / (1024 * 1024)} MB) — using CPU backend")
+            BackendType.CPU
+        } else probed
+    }
+
+    private val generationsInFlight = java.util.concurrent.atomic.AtomicInteger(0)
+    private val pendingTrimUnload = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** Marks a native generation as running (pairs with [endGeneration]). */
+    fun beginGeneration() {
+        generationsInFlight.incrementAndGet()
+    }
+
+    /** Ends a generation; runs an unload deferred by [handleTrimMemory], if any. */
+    fun endGeneration() {
+        if (generationsInFlight.decrementAndGet() <= 0) {
+            generationsInFlight.set(0)
+            if (pendingTrimUnload.getAndSet(false)) {
+                Timber.d("EngineManager: running deferred memory-pressure unload")
+                unloadCurrent()
+            }
+        }
+    }
+
+    /** ≤3 GB / Android Go device (see [LowRamDevice]). */
+    fun isLowRamDevice(): Boolean = LowRamDevice.isLowRam(context)
+
+    /**
+     * Close and re-init the SAME model (engine recovery after a native
+     * failure). Background only, same locking contract as [switchToLiteRT].
+     */
+    fun reloadLiteRT(modelPath: String) {
+        switchLock.withLock {
+            closeNowLocked()
+            switchToLiteRTLocked(modelPath)
+        }
+    }
+
     /** [switchLock] held. Synchronous close + init; background only. */
     private fun switchToLiteRTLocked(modelPath: String) {
-        cacheManager.cacheRoot
         val sourceFile = File(modelPath)
-        val target = ActiveEngine(EngineType.LITE_RT_LM, modelPath, backendDetector.probeBackend())
+        val target = ActiveEngine(EngineType.LITE_RT_LM, modelPath, backendFor(sourceFile))
         if (getActiveEngine() == target) {
             Timber.d("EngineManager: $target already loaded, skipping switch")
             return
@@ -184,17 +235,19 @@ class EngineManager @Inject constructor(
             activeEngine = null
             current
         } ?: return
+        pendingAsyncClose.set(true)
         ioScope.launch {
             switchLock.withLock {
                 val current = synchronized(fieldLock) { activeEngine }
-                if (current == null) {
+                // getAndSet: a switch that won the lock already closed it.
+                if (current == null && pendingAsyncClose.getAndSet(false)) {
                     try {
                         liteRTLmEngine.close()
                     } catch (e: Exception) {
                         Timber.w(e, "EngineManager: error during unload of $grabbed")
                     }
                 } else {
-                    Timber.d("EngineManager: unload of $grabbed superseded by ${current.modelPath}, skipping close")
+                    Timber.d("EngineManager: unload of $grabbed superseded by ${current?.modelPath ?: "a completed switch"}, skipping close")
                 }
             }
         }
@@ -211,7 +264,22 @@ class EngineManager @Inject constructor(
             val cur = activeEngine
             activeEngine = null
             cur
-        } ?: return
+        }
+        if (current == null) {
+            // requestUnload() nulls the field immediately but closes later on
+            // IO; if this switch won switchLock first the native engine is
+            // still initialized. Close it now or init() fails with
+            // "already initialized" (and the pending close then stands down).
+            if (pendingAsyncClose.getAndSet(false)) {
+                Timber.d("EngineManager: closing engine with pending async unload")
+                try {
+                    liteRTLmEngine.close()
+                } catch (e: Exception) {
+                    Timber.w(e, "EngineManager: error closing pending-unload engine")
+                }
+            }
+            return
+        }
         Timber.d("EngineManager: unloading current engine: $current")
         try {
             liteRTLmEngine.close()
@@ -319,23 +387,41 @@ class EngineManager @Inject constructor(
 
     /**
      * Handle system memory pressure. Called from Application.onTrimMemory.
-     * - level >= 10 (TRIM_MEMORY_RUNNING_LOW): soft pre-evict to cap.
-     * - level >= 15 (TRIM_MEMORY_RUNNING_CRITICAL): unload engine and evict
-     *   the entire cache directory.
+     *
+     * - UI_HIDDEN (20) does NOTHING: it fires on every Home press / app
+     *   switch. Unloading there (old `level >= 15` check) forced a full model
+     *   reload + compiled-cache rebuild on each return — tens of seconds on
+     *   2 GB devices — for no memory benefit while still in the foreground LRU.
+     * - RUNNING_CRITICAL (15) or BACKGROUND (40+): release the engine (the
+     *   native weights/KV cache are by far our largest allocation; releasing
+     *   them keeps the process off the low-memory-killer list).
+     * - COMPLETE (80): additionally wipe the on-disk compiled cache.
+     * - RUNNING_LOW (10): soft cap pre-eviction only.
      */
     fun handleTrimMemory(level: Int) {
-        if (level >= 15) {
-            Timber.d("EngineManager: TRIM_MEMORY_RUNNING_CRITICAL — unloading engine and clearing cache")
+        val critical = level == TRIM_RUNNING_CRITICAL || level >= TRIM_BACKGROUND
+        // Backgrounded mid-answer: closing the engine now would kill the
+        // reply the user is waiting for. Defer the unload to the end of the
+        // generation — unless the system is about to kill us anyway.
+        if (critical && level < TRIM_COMPLETE && generationsInFlight.get() > 0) {
+            Timber.d("EngineManager: memory pressure level=$level during generation — unload deferred")
+            pendingTrimUnload.set(true)
+            return
+        }
+        if (critical) {
+            Timber.d("EngineManager: memory pressure level=$level — unloading engine")
             try {
                 unloadCurrent()
-                ioScope.launch {
-                    runCatching { cacheManager.evictAll() }
-                        .onFailure { Timber.w(it, "EngineManager: evictAll failed") }
+                if (level >= TRIM_COMPLETE) {
+                    ioScope.launch {
+                        runCatching { cacheManager.evictAll() }
+                            .onFailure { Timber.w(it, "EngineManager: evictAll failed") }
+                    }
                 }
             } catch (e: Exception) {
                 Timber.w(e, "EngineManager: error during trim memory (level=$level)")
             }
-        } else if (level >= 10) {
+        } else if (level == TRIM_RUNNING_LOW || level == TRIM_RUNNING_MODERATE) {
             Timber.d("EngineManager: TRIM_MEMORY_RUNNING_LOW — soft cap pre-eviction")
             ioScope.launch {
                 runCatching { cacheManager.ensureWithinCap() }
@@ -364,3 +450,14 @@ class EngineManager @Inject constructor(
     /** Returns the LiteRT-LM engine directly for advanced usage. */
     fun getLiteRTLmEngine(): LiteRTLmEngine = liteRTLmEngine
 }
+
+// ComponentCallbacks2 trim levels (literal values: several constants are
+// deprecated in API 34+ but the platform still delivers these levels).
+private const val TRIM_RUNNING_MODERATE = 5
+private const val TRIM_RUNNING_LOW = 10
+private const val TRIM_RUNNING_CRITICAL = 15
+private const val TRIM_BACKGROUND = 40
+private const val TRIM_COMPLETE = 80
+
+/** Below this size the GPU delegate gives no speedup and has produced garbage output. */
+internal const val TINY_MODEL_CPU_BYTES = 400L * 1024L * 1024L

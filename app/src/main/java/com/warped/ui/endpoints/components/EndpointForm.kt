@@ -2,7 +2,6 @@ package com.warped.ui.endpoints.components
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -14,7 +13,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.warped.domain.model.ProviderType
 import com.warped.domain.model.displayNameRes
@@ -100,7 +98,7 @@ fun EndpointForm(
             Icon(
                 imageVector = Icons.Filled.Dns,
                 contentDescription = null,
-                tint = Color(0xFFD97757),
+                tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(22.dp)
             )
             Spacer(Modifier.width(10.dp))
@@ -109,8 +107,8 @@ fun EndpointForm(
 
         Card(
             modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF2B2B29)),
-            shape = RoundedCornerShape(12.dp)
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+            shape = MaterialTheme.shapes.medium
         ) {
             Column(
                 modifier = Modifier.padding(16.dp),
@@ -191,7 +189,6 @@ fun EndpointForm(
             Button(
                 onClick = onSave,
                 modifier = Modifier.weight(1f),
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD97757))
             ) {
                 Text(stringResource(R.string.save))
             }
@@ -323,12 +320,12 @@ private fun ModelIdField(
                                 Text(model, modifier = Modifier.weight(1f))
                                 if (caps?.vision == true) {
                                     Icon(Icons.Filled.Visibility, contentDescription = stringResource(R.string.badge_vision),
-                                        modifier = Modifier.size(14.dp), tint = Color(0xFF4CAF50))
+                                        modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.secondary)
                                     Spacer(Modifier.width(2.dp))
                                 }
                                 if (caps?.trainedForToolUse == true) {
                                     Icon(Icons.Filled.Build, contentDescription = stringResource(R.string.cap_tool_use),
-                                        modifier = Modifier.size(14.dp), tint = Color(0xFFFF9800))
+                                        modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.tertiary)
                                 }
                             }
                         },

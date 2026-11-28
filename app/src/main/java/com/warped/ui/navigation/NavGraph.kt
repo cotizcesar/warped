@@ -7,6 +7,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
@@ -51,11 +52,17 @@ import com.warped.ui.wizard.WizardScreen
 import dagger.hilt.android.EntryPointAccessors
 import kotlinx.coroutines.launch
 
-private val DrawerBg = Color(0xFF1F1F1E)
-private val DrawerAccent = Color(0xFFD97757)
-private val DrawerTextPrimary = Color(0xFFECECEC)
-private val DrawerTextSecondary = Color(0xFF9CA3AF)
-private val DrawerSelectedBg = Color(0xFF121212)
+// Drawer palette resolved from the active M3 scheme (light / dark / dynamic).
+private val DrawerBg: Color
+    @Composable @ReadOnlyComposable get() = MaterialTheme.colorScheme.surfaceContainerLow
+private val DrawerAccent: Color
+    @Composable @ReadOnlyComposable get() = MaterialTheme.colorScheme.primary
+private val DrawerTextPrimary: Color
+    @Composable @ReadOnlyComposable get() = MaterialTheme.colorScheme.onSurface
+private val DrawerTextSecondary: Color
+    @Composable @ReadOnlyComposable get() = MaterialTheme.colorScheme.onSurfaceVariant
+private val DrawerSelectedBg: Color
+    @Composable @ReadOnlyComposable get() = MaterialTheme.colorScheme.surfaceContainerHighest
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -92,7 +99,14 @@ fun WarpedNavGraph() {
     val activeModelSelection = remember { entryPoint.activeModelSelection() }
     val engineManager = remember { entryPoint.engineManager() }
     val wizardPreferences = remember { entryPoint.wizardPreferences() }
-    val conversations by chatRepository.observeConversations().collectAsStateWithLifecycle(emptyList())
+    val allConversations by chatRepository.observeConversations().collectAsStateWithLifecycle(emptyList())
+    // Drawer search over titles AND message content (blank = full list).
+    var searchQuery by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    val searchResults by remember(searchQuery) {
+        if (searchQuery.isBlank()) kotlinx.coroutines.flow.flowOf(null)
+        else chatRepository.searchConversations(searchQuery)
+    }.collectAsStateWithLifecycle(null)
+    val conversations = if (searchQuery.isBlank()) allConversations else searchResults ?: emptyList()
 
     val isWizardComplete by wizardPreferences.isWizardComplete
         .collectAsStateWithLifecycle(initialValue = null)
@@ -161,15 +175,49 @@ fun WarpedNavGraph() {
                         colors = NavigationDrawerItemDefaults.colors(unselectedContainerColor = Color.Transparent),
                         onClick = {
                             activeConversationId = null
-                            navController.navigate(Screen.NewChat(newChat = true)) {
-                                popUpTo(Screen.Chat) { inclusive = true }
+                            // Close FIRST, then navigate: NewChat opens the model
+                            // sheet immediately, which interrupted the concurrent
+                            // close animation and left the drawer stuck open over
+                            // the chat (device repro, Pixel 8, 2026-11-27).
+                            scope.launch {
+                                drawerState.close()
+                                navController.navigate(Screen.NewChat(newChat = true)) {
+                                    popUpTo(Screen.Chat) { inclusive = true }
+                                }
                             }
-                            scope.launch { drawerState.close() }
                         }
                     )
-                    HorizontalDivider(color = Color(0xFF333333), thickness = 0.5.dp)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
                     Text(stringResource(R.string.recents), color = DrawerTextSecondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp))
+                    if (allConversations.size > 1 || searchQuery.isNotEmpty()) {
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            singleLine = true,
+                            placeholder = { Text(stringResource(R.string.search_chats)) },
+                            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                            trailingIcon = {
+                                if (searchQuery.isNotEmpty()) {
+                                    IconButton(onClick = { searchQuery = "" }) {
+                                        Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.cd_clear_search))
+                                    }
+                                }
+                            },
+                            shape = MaterialTheme.shapes.extraLarge,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp)
+                        )
+                        if (searchQuery.isNotBlank() && searchResults?.isEmpty() == true) {
+                            Text(
+                                stringResource(R.string.search_no_results),
+                                color = DrawerTextSecondary,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
+                            )
+                        }
+                    }
 
                     LazyColumn(modifier = Modifier.weight(1f)) {
                         items(conversations, key = { it.id }) { conv ->
@@ -205,9 +253,9 @@ fun WarpedNavGraph() {
                                     .fillMaxWidth()
                                     .padding(horizontal = 12.dp, vertical = 4.dp),
                                 colors = CardDefaults.cardColors(
-                                    containerColor = if (isActive) Color(0xFF2B2B29) else Color.Transparent
+                                    containerColor = if (isActive) MaterialTheme.colorScheme.surfaceContainerHigh else Color.Transparent
                                 ),
-                                shape = RoundedCornerShape(12.dp),
+                                shape = MaterialTheme.shapes.medium,
                                 onClick = {
                                     activeConversationId = conv.id
                                     navController.navigate(Screen.ChatDetail(conv.id)) { launchSingleTop = true }
@@ -251,13 +299,13 @@ fun WarpedNavGraph() {
                     // DRAWER-04: drawer-owned bulk delete. Gated on non-empty
                     // recents (T-64-01) with the per-row WarpedAlertDialog
                     // confirm intact.
-                    if (conversations.isNotEmpty()) {
+                    if (allConversations.isNotEmpty() && searchQuery.isEmpty()) {
                         var showDeleteAllConfirm by remember { mutableStateOf(false) }
                         if (showDeleteAllConfirm) {
                             WarpedAlertDialog(
                                 onDismissRequest = { showDeleteAllConfirm = false },
                                 title = { Text(stringResource(R.string.settings_delete_chats_title)) },
-                                text = { Text(pluralStringResource(R.plurals.settings_delete_chats_msg, conversations.size, conversations.size)) },
+                                text = { Text(pluralStringResource(R.plurals.settings_delete_chats_msg, allConversations.size, allConversations.size)) },
                                 confirmButton = {
                                     TextButton(onClick = {
                                         scope.launch {
@@ -280,7 +328,7 @@ fun WarpedNavGraph() {
                             modifier = Modifier.fillMaxWidth()
                         ) { Text(stringResource(R.string.settings_delete_all), color = MaterialTheme.colorScheme.error) }
                     }
-                    HorizontalDivider(color = Color(0xFF333333), thickness = 0.5.dp)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
                     Row(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
                         horizontalArrangement = Arrangement.SpaceEvenly) {
                         val isModels = isOn(Screen.Selector::class)
@@ -337,7 +385,7 @@ fun WarpedNavGraph() {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(DrawerBg)
+                    .background(MaterialTheme.colorScheme.background)
             )
             return@ModalNavigationDrawer
         }
@@ -483,6 +531,12 @@ fun WarpedNavGraph() {
                             launchSingleTop = true
                         }
                     },
+                    onNavigateToPromptLab = {
+                        navController.navigate(Screen.PromptLab) { launchSingleTop = true }
+                    },
+                    onNavigateToBenchmark = {
+                        navController.navigate(Screen.Benchmark) { launchSingleTop = true }
+                    },
                     // API-03: system back on Settings pops — same destination
                     // the drawer back-stack would resolve to.
                     onBack = { navController.popBackStack() }
@@ -529,10 +583,10 @@ fun WarpedNavGraph() {
                 )
             }
             composable<Screen.PromptLab> {
-                com.warped.ui.promptlab.PromptLabScreen()
+                com.warped.ui.promptlab.PromptLabScreen(onBack = { navController.popBackStack() })
             }
             composable<Screen.Benchmark> {
-                com.warped.ui.benchmark.BenchmarkScreen()
+                com.warped.ui.benchmark.BenchmarkScreen(onBack = { navController.popBackStack() })
             }
         }
     }

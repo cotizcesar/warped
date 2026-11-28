@@ -40,6 +40,63 @@ class ModelDownloadWorker @AssistedInject constructor(
     private val allowlistRepository: ModelAllowlistRepository,
 ) : CoroutineWorker(context, workerParams) {
 
+    private suspend fun finishDownload(
+        modelId: String,
+        fileName: String,
+        fileUrl: String,
+        localFileName: String,
+        destFile: java.io.File,
+        totalSize: Long,
+        effectiveGated: Boolean,
+        foregroundUpdatesAllowed: Boolean,
+    ): Result {
+        val fileSizeBytes = totalSize
+        // Final checkpoint update (100% complete)
+        checkpointDao.upsertCheckpoint(
+            DownloadCheckpointEntity(
+                isGated = effectiveGated,
+                modelId = modelId,
+                fileName = fileName,
+                fileUrl = fileUrl,
+                totalBytes = totalSize,
+                downloadedBytes = totalSize
+            )
+        )
+
+        val localModel = LocalModel(
+            // Display name from the catalog entry (matched by
+            // download id), prettified stem otherwise — never the
+            // raw quant-suffixed file name.
+            name = allowlistRepository.findByDownloadId(modelId)?.displayName
+                ?: prettyModelName(localFileName),
+            filePath = destFile.absolutePath,
+            sizeBytes = destFile.length().takeIf { it > 0 } ?: fileSizeBytes,
+            quantization = "N/A",
+            parameterCount = "Unknown",
+            architecture = "LiteRT-LM",
+            modelFormat = "LITERTLM",
+            importedAt = Instant.now()
+        )
+        localModelRepository.saveModel(localModel)
+
+        Timber.d("ModelDownloadWorker: download complete — $localFileName (${destFile.length()} bytes)")
+
+        // Delete checkpoint on clean completion
+        checkpointDao.deleteCheckpoint(modelId)
+
+        if (foregroundUpdatesAllowed) {
+            try {
+                setForeground(
+                    createForegroundInfo(modelId, localFileName, 100, totalSize, totalSize)
+                )
+            } catch (e: Exception) {
+                Timber.w(e, "ModelDownloadWorker: final notification update failed")
+            }
+        }
+
+        return Result.success()
+    }
+
     companion object {
         const val KEY_MODEL_ID = "model_id"
         const val KEY_FILE_NAME = "file_name"
@@ -52,6 +109,9 @@ class ModelDownloadWorker @AssistedInject constructor(
         const val SPEED_BYTES_PER_SECOND = "speed_bytes_per_second"
         const val NOTIFICATION_ID_BASE = 1000
         private const val PROGRESS_UPDATE_INTERVAL_MS = 500L
+        private const val READ_BUFFER_BYTES = 64 * 1024
+        private const val WRITE_BUFFER_BYTES = 256 * 1024
+        private const val CHECKPOINT_INTERVAL_BYTES = 16L * 1024 * 1024
         private const val NOTIFICATION_UPDATE_INTERVAL_MS = 2_000L
 
         fun createInputData(
@@ -119,6 +179,14 @@ class ModelDownloadWorker @AssistedInject constructor(
 
             val response = okHttpClient.newCall(request).execute()
             Timber.d("ModelDownloadWorker: HTTP ${response.code} for $fileUrl")
+            // 416 on resume with an already-complete file: nothing left to fetch.
+            if (resumeOffset > 0 && response.code == 416 &&
+                fileSizeBytes > 0 && destFile.length() == fileSizeBytes
+            ) {
+                response.close()
+                return finishDownload(modelId, fileName, fileUrl, localFileName, destFile,
+                    fileSizeBytes, effectiveGated, foregroundUpdatesAllowed)
+            }
             if (!response.isSuccessful && response.code != 206) {
                 val hfErrorBody = if (response.code in 400..403) {
                     try { response.body?.charStream()?.readText()?.take(500) } catch (_: Exception) { null }
@@ -146,21 +214,24 @@ class ModelDownloadWorker @AssistedInject constructor(
 
             val totalSize = when {
                 fileSizeBytes > 0 -> fileSizeBytes
-                body.contentLength() > 0 -> body.contentLength() + resumeOffset
+                body.contentLength() > 0 -> body.contentLength() + (if (response.code == 206) resumeOffset else 0L)
                 else -> 0L
             }
 
-            val outputFile = if (resumeOffset > 0) {
-                RandomAccessFile(destFile, "rw").apply { seek(resumeOffset) }
-            } else {
-                RandomAccessFile(destFile, "rw")
-            }
+            // A server that ignores Range answers 200 with the FULL body.
+            // Writing it at resumeOffset produced a corrupt offset+size file
+            // that was then registered as a valid model — restart from 0.
+            val writeOffset = if (resumeOffset > 0 && response.code == 206) resumeOffset else 0L
+            RandomAccessFile(destFile, "rw").use { it.setLength(writeOffset) }
 
             body.byteStream().use { input ->
-                outputFile.use { output ->
-                    val buffer = ByteArray(8192)
+                java.io.BufferedOutputStream(
+                    java.io.FileOutputStream(destFile, writeOffset > 0),
+                    WRITE_BUFFER_BYTES
+                ).use { output ->
+                    val buffer = ByteArray(READ_BUFFER_BYTES)
                     var bytesRead: Int
-                    var totalRead = resumeOffset
+                    var totalRead = writeOffset
                     var lastCheckpointUpdate = 0L
                     var lastProgressUpdateTime = 0L
                     var lastNotificationUpdateTime = 0L
@@ -172,7 +243,9 @@ class ModelDownloadWorker @AssistedInject constructor(
                     while (input.read(buffer).also { bytesRead = it } != -1) {
                         // Check for cancellation (pause/cancel from Manager)
                         if (isStopped) {
-                            // Persist checkpoint before exiting
+                            // Persist checkpoint before exiting (flush first so the
+                            // checkpoint never claims bytes not yet on disk).
+                            output.flush()
                             checkpointDao.upsertCheckpoint(
                                 DownloadCheckpointEntity(
                                     isGated = effectiveGated,
@@ -233,8 +306,10 @@ class ModelDownloadWorker @AssistedInject constructor(
                             }
                         }
 
-                        // Persist checkpoint every ~1MB to minimize DB writes
-                        if (totalRead - lastCheckpointUpdate > 1_048_576) {
+                        // Persist checkpoint every ~16 MB: per-MB DB writes were
+                        // thousands of SQLCipher transactions per model on slow flash.
+                        if (totalRead - lastCheckpointUpdate > CHECKPOINT_INTERVAL_BYTES) {
+                            output.flush()
                             checkpointDao.upsertCheckpoint(
                                 DownloadCheckpointEntity(
                                     isGated = effectiveGated,
@@ -251,50 +326,15 @@ class ModelDownloadWorker @AssistedInject constructor(
                 }
             }
 
-            // Final checkpoint update (100% complete)
-            checkpointDao.upsertCheckpoint(
-                DownloadCheckpointEntity(
-                                    isGated = effectiveGated,
-                    modelId = modelId,
-                    fileName = fileName,
-                    fileUrl = fileUrl,
-                    totalBytes = totalSize,
-                    downloadedBytes = totalSize
-                )
-            )
-
-            val localModel = LocalModel(
-                // Display name from the catalog entry (matched by
-                // download id), prettified stem otherwise — never the
-                // raw quant-suffixed file name.
-                name = allowlistRepository.findByDownloadId(modelId)?.displayName
-                    ?: prettyModelName(localFileName),
-                filePath = destFile.absolutePath,
-                sizeBytes = destFile.length().takeIf { it > 0 } ?: fileSizeBytes,
-                quantization = "N/A",
-                parameterCount = "Unknown",
-                architecture = "LiteRT-LM",
-                modelFormat = "LITERTLM",
-                importedAt = Instant.now()
-            )
-            localModelRepository.saveModel(localModel)
-
-            Timber.d("ModelDownloadWorker: download complete — $localFileName (${destFile.length()} bytes)")
-
-            // Delete checkpoint on clean completion
-            checkpointDao.deleteCheckpoint(modelId)
-
-            if (foregroundUpdatesAllowed) {
-                try {
-                    setForeground(
-                        createForegroundInfo(modelId, localFileName, 100, totalSize, totalSize)
-                    )
-                } catch (e: Exception) {
-                    Timber.w(e, "ModelDownloadWorker: final notification update failed")
-                }
+            // Truncated stream (connection closed early without an exception):
+            // never register a partial file as a model.
+            if (totalSize > 0 && destFile.length() != totalSize) {
+                Timber.w("ModelDownloadWorker: size mismatch ${destFile.length()} != $totalSize — retrying")
+                return Result.retry()
             }
 
-            Result.success()
+            finishDownload(modelId, fileName, fileUrl, localFileName, destFile,
+                totalSize, effectiveGated, foregroundUpdatesAllowed)
         } catch (e: Exception) {
             Timber.e(e, "ModelDownloadWorker: download exception — modelId=$modelId")
             if (isStopped) {

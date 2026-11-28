@@ -494,7 +494,7 @@ class OpenAIProvider(
                     ?: return RoundResult(error = "Empty response")
                 val source = responseBody.source()
                 val firstLine = source.readUtf8Line() ?: ""
-                val isSse = firstLine.startsWith("event: ") || firstLine.startsWith("data: ")
+                val isSse = firstLine.startsWith("event:") || firstLine.startsWith("data:")
                 var hasTokens = false
                 val accumulator = ToolCallAccumulator()
                 var toolFinishSeen = false
@@ -518,8 +518,8 @@ class OpenAIProvider(
                     // but never read — removed.
                     var reasoningOpen = false
                     var streamTruncated = false
-                    if (firstLine.startsWith("data: ")) {
-                        val data = firstLine.removePrefix("data: ").trim()
+                    if (firstLine.startsWith("data:")) {
+                        val data = firstLine.removePrefix("data:").trim()
                         try {
                             val choice = parseSseChoice(json, data)
                             if (choice?.finishReason == TOOL_CALLS_FINISH_REASON) toolFinishSeen = true
@@ -543,9 +543,9 @@ class OpenAIProvider(
                             when {
                                 // "event: " lines carry no payload — the type
                                 // rides inside each data JSON object.
-                                line.startsWith("event: ") -> { /* no-op */ }
-                                line.startsWith("data: ") -> {
-                                    val data = line.removePrefix("data: ").trim()
+                                line.startsWith("event:") -> { /* no-op */ }
+                                line.startsWith("data:") -> {
+                                    val data = line.removePrefix("data:").trim()
                                     if (data == "[DONE]") {
                                         if (reasoningOpen) emit(StreamToken.Delta("</think>"))
                                         break

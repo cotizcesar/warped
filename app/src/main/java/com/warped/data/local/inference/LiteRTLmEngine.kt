@@ -155,6 +155,9 @@ class LiteRTLmEngine @Inject constructor(
                     else -> Backend.CPU()
                 }
             },
+            // Low-RAM devices: cap the KV cache. Model defaults can reserve
+            // a context far larger than a 2 GB phone can hold next to the OS.
+            maxNumTokens = if (LowRamDevice.isLowRam(context)) LowRamDevice.LOW_RAM_MAX_NUM_TOKENS else null,
             cacheDir = cacheDir.absolutePath
         )
 
@@ -202,6 +205,9 @@ class LiteRTLmEngine @Inject constructor(
                 config.copy(thinkingConfig = thinkingConfig, maxOutputToken = maxOutputToken)
             )
         }
+        // Drop handles already closed by callers so the set doesn't grow
+        // with every conversation rebuild for the engine's lifetime.
+        openSessions.removeAll { !it.isAlive }
         openSessions.add(conversation)
         return conversation
     }

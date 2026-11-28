@@ -5,16 +5,27 @@ import com.warped.domain.model.Conversation
 import com.warped.domain.model.GroundedSource
 import com.warped.domain.model.ProviderType
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 import java.time.Instant
 
 interface ChatRepository {
     fun observeConversations(): Flow<List<Conversation>>
+
+    /** Conversations whose title or messages contain [query]. Default: title-only filter (fakes). */
+    fun searchConversations(query: String): Flow<List<Conversation>> =
+        observeConversations().map { list -> list.filter { it.title.contains(query, ignoreCase = true) } }
     suspend fun loadConversation(conversationId: Long): Pair<Conversation, List<ChatMessage>>?
     suspend fun createConversation(title: String, providerType: ProviderType, modelId: String?, endpointId: Long): Long
     suspend fun saveMessage(conversationId: Long, message: ChatMessage)
     suspend fun updateConversationTitle(conversationId: Long, title: String)
     /** 2026-10-04 title-heal: raw title read (no message load). */
     suspend fun getConversationTitle(conversationId: Long): String?
+
+    /** Per-chat system prompt (null/blank = none). Defaults keep fakes compiling. */
+    suspend fun setSystemPrompt(conversationId: Long, prompt: String?) = Unit
+
+    /** Id of an existing empty, model-less conversation to reuse for New Chat (null if none). */
+    suspend fun findReusableEmptyConversation(): Long? = null
     /**
      * 2026-10-04: bind a fresh (model-less) row to the model chosen on
      * the first send. Never changes anything else.

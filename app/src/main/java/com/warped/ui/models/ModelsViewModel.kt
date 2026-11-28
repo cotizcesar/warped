@@ -91,8 +91,11 @@ class ModelsViewModel @Inject constructor(
         }
         viewModelScope.launch(coroutineExceptionHandler) {
             modelDownloadManager.downloadStates.collect { states ->
+                // A user-cancelled record is terminal-idle (partial file
+                // deleted) — same rule as the catalog; it showed as a ghost
+                // "Paused" card with nothing left to resume.
                 val active = states.values.filter {
-                    it.isDownloading || it.isPaused || it.progress < 1f
+                    it.error != "Cancelled" && (it.isDownloading || it.isPaused || it.progress < 1f)
                 }
                 _uiState.update { it.copy(activeDownloads = active) }
             }

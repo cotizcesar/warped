@@ -4,31 +4,38 @@ import android.app.Activity
 import android.os.Build
 import android.view.View
 import android.view.WindowInsetsController
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.SideEffect
-import androidx.compose.ui.graphics.Color
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import com.warped.domain.model.ThemeMode
 
-private val LightColorScheme = lightColorScheme(
-    primary = PrimaryLight, onPrimary = OnPrimaryLight,
-    surface = SurfaceLight, background = BackgroundLight,
-    error = ErrorLight,
-    surfaceVariant = Color(0xFFF3F4F6),
-    outline = Color(0xFFD1D5DB),
-)
+private val LocalWarpedExtendedColors = staticCompositionLocalOf { DarkExtendedColors }
 
-private val DarkColorScheme = darkColorScheme(
-    primary = PrimaryDark, onPrimary = OnPrimaryDark,
-    surface = SurfaceDark, background = BackgroundDark,
-    error = ErrorDark,
-    surfaceVariant = Color(0xFF1F2937),
-    outline = Color(0xFF374151),
-)
+/** Theme accessors for Warped tokens that Material 3 has no role for. */
+object WarpedTheme {
+    val extendedColors: WarpedExtendedColors
+        @Composable
+        @ReadOnlyComposable
+        get() = LocalWarpedExtendedColors.current
+}
+
+/** Resolves a [ThemeMode] preference to a concrete dark/light decision. */
+@Composable
+fun ThemeMode.isDark(): Boolean = when (this) {
+    ThemeMode.SYSTEM -> isSystemInDarkTheme()
+    ThemeMode.LIGHT -> false
+    ThemeMode.DARK -> true
+}
 
 @Composable
 fun WarpedTheme(
@@ -36,14 +43,20 @@ fun WarpedTheme(
     dynamicColor: Boolean = false,
     content: @Composable () -> Unit
 ) {
-    val colorScheme = when {
-        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            val context = LocalContext.current
-            dynamicDarkColorScheme(context)
+    val context = LocalContext.current
+    val useDynamic = dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    // remember: dynamic schemes read system resources; avoid rebuilding
+    // the 36-role scheme on every recomposition of the root.
+    val colorScheme: ColorScheme = remember(darkTheme, useDynamic, context) {
+        when {
+            useDynamic && darkTheme -> dynamicDarkColorScheme(context)
+            useDynamic -> dynamicLightColorScheme(context)
+            darkTheme -> WarpedDarkColorScheme
+            else -> WarpedLightColorScheme
         }
-        darkTheme -> DarkColorScheme
-        else -> LightColorScheme
     }
+    val extended = if (darkTheme) DarkExtendedColors else LightExtendedColors
+
     // API-02 (T-60-02): system-bar icon contrast follows the APP theme, not
     // the system night mode. enableEdgeToEdge() auto-detects from system
     // configuration, which mismatches when the app theme differs — derive
@@ -75,10 +88,12 @@ fun WarpedTheme(
             }
         }
     }
-    MaterialTheme(
-        colorScheme = colorScheme,
-        typography = WarpedTypography,
-        shapes = WarpedShapes,
-        content = content
-    )
+    CompositionLocalProvider(LocalWarpedExtendedColors provides extended) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = WarpedTypography,
+            shapes = WarpedShapes,
+            content = content
+        )
+    }
 }

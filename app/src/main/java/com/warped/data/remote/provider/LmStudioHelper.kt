@@ -17,7 +17,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.onCompletion
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.launch
 import okhttp3.Call
 import timber.log.Timber
 import java.util.concurrent.atomic.AtomicReference
@@ -217,18 +217,27 @@ class LmStudioHelper @Inject constructor(
         }
     }
 
+    private val cleanupScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO
+    )
+
     override fun cleanUp() {
         Timber.d("LmStudioHelper: cleanUp — unloading model instance")
         stopResponse()
         val endpoint = activeEndpoint.get() ?: return
         val instanceId = activeInstanceId.getAndSet(null) ?: return
-        try {
-            val provider = createProvider(endpoint, initializedModelId ?: "")
-            runBlocking { provider.unloadModel(instanceId) }
-        } catch (e: Exception) {
-            Timber.w(e, "LmStudioHelper: unload during cleanUp failed")
-        }
+        val modelId = initializedModelId ?: ""
         initializedModelId = null
+        // Fire-and-forget on IO: cleanUp() is called from the main thread
+        // (model switch); runBlocking here froze the UI for up to the full
+        // connect/read timeout when the LM Studio server was unreachable (ANR).
+        cleanupScope.launch {
+            try {
+                createProvider(endpoint, modelId).unloadModel(instanceId)
+            } catch (e: Exception) {
+                Timber.w(e, "LmStudioHelper: unload during cleanUp failed")
+            }
+        }
     }
 
     private fun createProvider(endpoint: Endpoint, modelId: String): LMStudioProvider {        val key = apiKeyStore.getKey(endpoint.id)

@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.warped.domain.model.SyntaxTheme
+import com.warped.domain.model.ThemeMode
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -31,6 +32,8 @@ class AdvancedPreferences @Inject constructor(
         val KEY_CACHE_MAX_SIZE_BYTES = longPreferencesKey("cache_max_size_bytes")
         val KEY_THINKING_ENABLED = booleanPreferencesKey("thinking_enabled")
         val KEY_WEB_GROUNDING = booleanPreferencesKey("web_grounding_enabled")
+        val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
+        val KEY_DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
         const val DEFAULT_CACHE_MAX_SIZE_BYTES: Long = 500L * 1024L * 1024L
         const val MIN_CACHE_MAX_SIZE_BYTES: Long = 50L * 1024L * 1024L
     }
@@ -123,6 +126,27 @@ class AdvancedPreferences @Inject constructor(
     suspend fun setWebGroundingEnabled(enabled: Boolean) {
         context.advancedPreferencesStore.edit { prefs ->
             prefs[KEY_WEB_GROUNDING] = enabled
+        }
+    }
+
+    val themeMode: Flow<ThemeMode> = context.advancedPreferencesStore.data.map { prefs ->
+        ThemeMode.fromKey(prefs[KEY_THEME_MODE])
+    }.distinctUntilChanged()
+
+    suspend fun setThemeMode(mode: ThemeMode) {
+        context.advancedPreferencesStore.edit { prefs ->
+            prefs[KEY_THEME_MODE] = mode.key
+        }
+    }
+
+    /** Material You wallpaper-derived colors (Android 12+). Off by default: brand palette. */
+    val dynamicColorEnabled: Flow<Boolean> = context.advancedPreferencesStore.data.map { prefs ->
+        prefs[KEY_DYNAMIC_COLOR] ?: false
+    }.distinctUntilChanged()
+
+    suspend fun setDynamicColorEnabled(enabled: Boolean) {
+        context.advancedPreferencesStore.edit { prefs ->
+            prefs[KEY_DYNAMIC_COLOR] = enabled
         }
     }
 }

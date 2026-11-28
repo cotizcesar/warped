@@ -29,6 +29,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
@@ -98,6 +100,9 @@ fun MessageBubble(
     // the caption reads this first, then message.transcript hydrated from
     // history load.
     transcript: String? = null,
+    // Read-aloud (system TTS). Defaults keep previews/other callers unchanged.
+    isSpeaking: Boolean = false,
+    onToggleSpeak: (() -> Unit)? = null,
 ) {
     val isUser = message.role == Role.USER
     // Phase 49 (DEL-01): persisted tool rows render as collapsed transcript
@@ -182,7 +187,7 @@ fun MessageBubble(
             Spacer(Modifier.height(4.dp))
         }
         Surface(
-            color = if (isUser) Color(0xFF121212) else Color.Transparent,
+            color = if (isUser) MaterialTheme.colorScheme.surfaceContainerHighest else Color.Transparent,
             // Voice messages render rounder (20dp pill feel); everything
             // else keeps the 12dp bubble.
             shape = RoundedCornerShape(if (isUser && message.audioPath != null) 20.dp else 12.dp),
@@ -215,13 +220,13 @@ fun MessageBubble(
                         Text(
                             text = stringResource(R.string.thinking),
                             style = MaterialTheme.typography.bodyMedium,
-                            color = Color(0xFF545450)
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Spacer(Modifier.width(4.dp))
                         Icon(
                             imageVector = if (reasoningExpanded) Icons.Filled.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
                             contentDescription = if (reasoningExpanded) stringResource(R.string.bubble_hide_reasoning) else stringResource(R.string.bubble_show_reasoning),
-                            tint = Color(0xFF545450),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(16.dp)
                         )
                     }
@@ -237,7 +242,7 @@ fun MessageBubble(
                             SelectionContainer {
                                 MarkdownText(
                                     text = message.reasoning,
-                                    baseColor = Color(0xFF545450),
+                                    baseColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                     fontSize = 16f,
                                     modifier = Modifier
                                         .padding(vertical = 4.dp),
@@ -309,7 +314,7 @@ fun MessageBubble(
                             Text(
                                 text = message.content + if (isStreaming) "▌" else "",
                                 style = MaterialTheme.typography.bodyLarge,
-                                color = Color.White
+                                color = MaterialTheme.colorScheme.onSurface
                             )
                         }
                     }
@@ -478,15 +483,39 @@ fun MessageBubble(
             )
         }
 
-        // Stats below the bubble
-        if (!isUser && !message.stats.isNullOrBlank()) {
-            Text(
-                text = message.stats,
-                style = MaterialTheme.typography.labelSmall,
-                color = Color(0xFF545450),
-                fontStyle = FontStyle.Italic,
-                modifier = Modifier.padding(bottom = 4.dp)
-            )
+        // Stats + read-aloud below the bubble
+        val canSpeak = !isUser && !isStreaming && onToggleSpeak != null && message.content.isNotBlank()
+        if (!isUser && (!message.stats.isNullOrBlank() || canSpeak)) {
+            androidx.compose.foundation.layout.Row(verticalAlignment = Alignment.CenterVertically) {
+                if (canSpeak) {
+                    androidx.compose.material3.IconButton(
+                        onClick = { onToggleSpeak?.invoke() },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        androidx.compose.material3.Icon(
+                            imageVector = if (isSpeaking) {
+                                androidx.compose.material.icons.Icons.Filled.Stop
+                            } else {
+                                androidx.compose.material.icons.Icons.AutoMirrored.Filled.VolumeUp
+                            },
+                            contentDescription = androidx.compose.ui.res.stringResource(
+                                if (isSpeaking) com.warped.R.string.cd_stop_reading else com.warped.R.string.cd_read_aloud
+                            ),
+                            tint = if (isSpeaking) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                if (!message.stats.isNullOrBlank()) {
+                    Text(
+                        text = message.stats,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontStyle = FontStyle.Italic,
+                        modifier = Modifier.padding(bottom = 4.dp)
+                    )
+                }
+            }
         }
     }
 }
@@ -594,13 +623,13 @@ fun ToolResultRow(
             Text(
                 text = formatToolTranscriptHeader(toolId),
                 style = MaterialTheme.typography.bodyMedium,
-                color = Color(0xFF545450)
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Spacer(Modifier.width(4.dp))
             Icon(
                 imageVector = if (expanded) Icons.Filled.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
                 contentDescription = null,
-                tint = Color(0xFF545450),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(16.dp)
             )
         }
@@ -616,7 +645,7 @@ fun ToolResultRow(
                 SelectionContainer {
                     MarkdownText(
                         text = truncateToolSummary(summary),
-                        baseColor = Color(0xFF545450),
+                        baseColor = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(vertical = 4.dp),
                         fontStyle = FontStyle.Italic,
                         codeTheme = codeTheme,
@@ -698,7 +727,7 @@ private fun MessageImageStack(imageUris: List<String>) {    Column(verticalArran
                             Icon(
                                 imageVector = Icons.Filled.Close,
                                 contentDescription = stringResource(R.string.cd_close),
-                                tint = androidx.compose.ui.graphics.Color.White
+                                tint = MaterialTheme.colorScheme.onSurface
                             )
                         }
                     },

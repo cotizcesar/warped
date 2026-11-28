@@ -2,7 +2,6 @@ package com.warped.ui.settings
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -30,6 +29,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import android.os.Build
+import com.warped.domain.model.ThemeMode
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -49,6 +51,8 @@ fun SettingsScreen(
     viewModel: SettingsViewModel = hiltViewModel(),
     onOpenDrawer: () -> Unit = {},
     onNavigateToWizard: () -> Unit = {},
+    onNavigateToPromptLab: () -> Unit = {},
+    onNavigateToBenchmark: () -> Unit = {},
     onBack: () -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -56,6 +60,15 @@ fun SettingsScreen(
     // API-03: system back follows the same onBack path wired in the nav graph
     // (popBackStack) — gesture and button identical.
     BackHandler(onBack = onBack)
+
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(uiState.message, uiState.error) {
+        val text = uiState.error ?: uiState.message
+        if (text != null) {
+            snackbarHostState.showSnackbar(text)
+            viewModel.clearMessage()
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -67,17 +80,11 @@ fun SettingsScreen(
                     }
                 }
             )
-        }
+        },
+        snackbarHost = { SnackbarHost(snackbarHostState) }
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
-            GeneralTab(uiState, viewModel, onNavigateToWizard)
-        }
-
-        if (uiState.message != null) {
-            Snackbar(modifier = Modifier.padding(16.dp)) { Text(uiState.message!!) }
-        }
-        if (uiState.error != null) {
-            Snackbar(modifier = Modifier.padding(16.dp)) { Text(uiState.error!!, color = MaterialTheme.colorScheme.error) }
+            GeneralTab(uiState, viewModel, onNavigateToWizard, onNavigateToPromptLab, onNavigateToBenchmark)
         }
     }
 }
@@ -87,7 +94,13 @@ fun SettingsScreen(
 // =========================================
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun GeneralTab(uiState: SettingsUiState, viewModel: SettingsViewModel, onNavigateToWizard: () -> Unit) {
+private fun GeneralTab(
+    uiState: SettingsUiState,
+    viewModel: SettingsViewModel,
+    onNavigateToWizard: () -> Unit,
+    onNavigateToPromptLab: () -> Unit,
+    onNavigateToBenchmark: () -> Unit,
+) {
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -103,8 +116,8 @@ private fun GeneralTab(uiState: SettingsUiState, viewModel: SettingsViewModel, o
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF2B2B29)),
-                shape = RoundedCornerShape(12.dp)
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                shape = MaterialTheme.shapes.medium
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(16.dp),
@@ -140,12 +153,69 @@ private fun GeneralTab(uiState: SettingsUiState, viewModel: SettingsViewModel, o
                 title = stringResource(R.string.settings_section_display)
             )
         }
+        // App theme (Material 3 light / dark / system + Material You)
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                shape = MaterialTheme.shapes.medium
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(stringResource(R.string.settings_app_theme), style = MaterialTheme.typography.bodyLarge)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        stringResource(R.string.settings_app_theme_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    val modes = listOf(
+                        ThemeMode.SYSTEM to R.string.settings_theme_system,
+                        ThemeMode.LIGHT to R.string.settings_theme_light,
+                        ThemeMode.DARK to R.string.settings_theme_dark,
+                    )
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        modes.forEachIndexed { index, (mode, label) ->
+                            SegmentedButton(
+                                selected = uiState.themeMode == mode,
+                                onClick = { viewModel.setThemeMode(mode) },
+                                shape = SegmentedButtonDefaults.itemShape(index = index, count = modes.size),
+                                label = { Text(stringResource(label)) }
+                            )
+                        }
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        Spacer(Modifier.height(12.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(stringResource(R.string.settings_dynamic_color), style = MaterialTheme.typography.bodyLarge)
+                                Text(
+                                    stringResource(R.string.settings_dynamic_color_desc),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            val dynamicCd = stringResource(R.string.settings_dynamic_color)
+                            Switch(
+                                checked = uiState.dynamicColorEnabled,
+                                onCheckedChange = viewModel::setDynamicColorEnabled,
+                                modifier = Modifier.semantics { contentDescription = dynamicCd }
+                            )
+                        }
+                    }
+                }
+            }
+        }
         // Code theme selector
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF2B2B29)),
-                shape = RoundedCornerShape(12.dp)
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                shape = MaterialTheme.shapes.medium
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(stringResource(R.string.settings_code_theme), style = MaterialTheme.typography.bodyLarge)
@@ -169,7 +239,7 @@ private fun GeneralTab(uiState: SettingsUiState, viewModel: SettingsViewModel, o
                             modifier = Modifier.menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable).fillMaxWidth(),
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedBorderColor = MaterialTheme.colorScheme.primary,
-                                unfocusedBorderColor = Color(0xFF374151)
+                                unfocusedBorderColor = MaterialTheme.colorScheme.outline
                             )
                         )
                         ExposedDropdownMenu(
@@ -210,8 +280,8 @@ private fun GeneralTab(uiState: SettingsUiState, viewModel: SettingsViewModel, o
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF2B2B29)),
-                shape = RoundedCornerShape(12.dp)
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                shape = MaterialTheme.shapes.medium
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(stringResource(R.string.settings_code_font), style = MaterialTheme.typography.bodyLarge)
@@ -223,9 +293,13 @@ private fun GeneralTab(uiState: SettingsUiState, viewModel: SettingsViewModel, o
                             modifier = Modifier.width(40.dp)
                         )
                         Spacer(Modifier.width(8.dp))
+                        // Local drag state: persisting to DataStore on every
+                        // drag frame caused disk writes + full-state recompositions.
+                        var dragScale by remember(uiState.codeFontScale) { mutableFloatStateOf(uiState.codeFontScale) }
                         Slider(
-                            value = uiState.codeFontScale,
-                            onValueChange = { viewModel.setCodeFontScale(it) },
+                            value = dragScale,
+                            onValueChange = { dragScale = it },
+                            onValueChangeFinished = { viewModel.setCodeFontScale(dragScale) },
                             valueRange = 0.8f..1.5f,
                             steps = 6,
                             modifier = Modifier.weight(1f)
@@ -245,8 +319,8 @@ private fun GeneralTab(uiState: SettingsUiState, viewModel: SettingsViewModel, o
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF2B2B29)),
-                shape = RoundedCornerShape(12.dp)
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                shape = MaterialTheme.shapes.medium
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(stringResource(R.string.settings_wizard_title), style = MaterialTheme.typography.bodyLarge)
@@ -258,10 +332,25 @@ private fun GeneralTab(uiState: SettingsUiState, viewModel: SettingsViewModel, o
                     )
                     Spacer(Modifier.height(8.dp))
                     TextButton(onClick = onNavigateToWizard) {
-                        Text(stringResource(R.string.settings_wizard_run), color = Color(0xFFD97757))
+                        Text(stringResource(R.string.settings_wizard_run))
                     }
                 }
             }
+        }
+        // Tools: Prompt Lab + Benchmark (built screens that had no entry point).
+        item {
+            ToolCard(
+                title = stringResource(R.string.lab_title),
+                description = stringResource(R.string.settings_lab_desc),
+                onClick = onNavigateToPromptLab,
+            )
+        }
+        item {
+            ToolCard(
+                title = stringResource(R.string.bench_title),
+                description = stringResource(R.string.settings_bench_desc),
+                onClick = onNavigateToBenchmark,
+            )
         }
         // Phase 66 (RATE-02): always-reachable Store listing — same
         // Card/Column/TextButton shape as the wizard card above, so the
@@ -271,8 +360,8 @@ private fun GeneralTab(uiState: SettingsUiState, viewModel: SettingsViewModel, o
             val storeContext = LocalContext.current
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF2B2B29)),
-                shape = RoundedCornerShape(12.dp)
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                shape = MaterialTheme.shapes.medium
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(stringResource(R.string.settings_review_title), style = MaterialTheme.typography.bodyLarge)
@@ -284,7 +373,7 @@ private fun GeneralTab(uiState: SettingsUiState, viewModel: SettingsViewModel, o
                     )
                     Spacer(Modifier.height(8.dp))
                     TextButton(onClick = { openPlayStoreListing(storeContext) }) {
-                        Text(stringResource(R.string.settings_review_action), color = Color(0xFFD97757))
+                        Text(stringResource(R.string.settings_review_action))
                     }
                 }
             }
@@ -312,8 +401,29 @@ private fun GeneralTab(uiState: SettingsUiState, viewModel: SettingsViewModel, o
 // =========================================
 
 @Composable
+private fun ToolCard(title: String, description: String, onClick: () -> Unit) {
+    Card(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+        shape = MaterialTheme.shapes.medium
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                description,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
 private fun ThemeSwatchStrip(theme: SyntaxTheme) {
-    val isDark = isSystemInDarkTheme()
+    // App theme (not system night mode) decides which variant is shown.
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val variant = if (isDark) theme.darkVariant else theme.lightVariant
     val swatches = listOf(TokenType.KEYWORD, TokenType.STRING, TokenType.COMMENT, TokenType.BACKGROUND)
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -344,7 +454,7 @@ private fun SettingsSectionHeader(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = Color(0xFFD97757),
+            tint = MaterialTheme.colorScheme.primary,
             modifier = Modifier.size(18.dp)
         )
         Spacer(Modifier.width(8.dp))

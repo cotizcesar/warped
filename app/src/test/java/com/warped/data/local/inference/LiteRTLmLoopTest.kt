@@ -422,7 +422,7 @@ class LiteRTLmLoopTest {
                 FakeTurn(terminal = textTerminal("Final answer"), texts = listOf("Final answer")),
             )
         )
-        val tokens = flow<StreamToken> { drive(transport) }.toList()
+        val tokens = flow<StreamToken> { drive(transport) }.toList().withoutStats()
 
         assertThat(tokens).containsExactly(
             // Quick-task (live-thinking): turn-1 native thought streams
@@ -459,7 +459,7 @@ class LiteRTLmLoopTest {
                 FakeTurn(terminal = textTerminal("Answered"), texts = listOf("Answered")),
             )
         )
-        val tokens = flow<StreamToken> { drive(transport) }.toList()
+        val tokens = flow<StreamToken> { drive(transport) }.toList().withoutStats()
 
         coVerify(exactly = 5) { ddg.search(any(), any(), any(), any()) }
         val fed = toolResponses(transport.replies[1])
@@ -487,7 +487,7 @@ class LiteRTLmLoopTest {
                 ),
             )
         )
-        val tokens = flow<StreamToken> { drive(transport) }.toList()
+        val tokens = flow<StreamToken> { drive(transport) }.toList().withoutStats()
 
         // 5 real calls + the 6th fed the cap string; the 7th never executes.
         coVerify(exactly = 5) { ddg.search(any(), any(), any(), any()) }
@@ -559,7 +559,7 @@ class LiteRTLmLoopTest {
                 FakeTurn(terminal = textTerminal("Final"), texts = listOf("Final")),
             )
         )
-        val tokens = flow<StreamToken> { drive(transport) }.toList()
+        val tokens = flow<StreamToken> { drive(transport) }.toList().withoutStats()
 
         val completed = tokens.filterIsInstance<StreamToken.ToolCompleted>()
         assertThat(completed).hasSize(1)
@@ -607,7 +607,7 @@ class LiteRTLmLoopTest {
                 FakeTurn(terminal = textTerminal("Final"), texts = listOf("Final")),
             )
         )
-        val tokens = flow<StreamToken> { drive(transport) }.toList()
+        val tokens = flow<StreamToken> { drive(transport) }.toList().withoutStats()
 
         val completed = tokens.filterIsInstance<StreamToken.ToolCompleted>()
         assertThat(completed).hasSize(2)
@@ -624,7 +624,7 @@ class LiteRTLmLoopTest {
         val plain = FakeTransport(
             listOf(FakeTurn(terminal = textTerminal("Hi"), texts = listOf("Hi")))
         )
-        val plainTokens = flow<StreamToken> { drive(plain) }.toList()
+        val plainTokens = flow<StreamToken> { drive(plain) }.toList().withoutStats()
         assertThat(plainTokens.filterIsInstance<StreamToken.ToolCompleted>()).isEmpty()
 
         // Short-circuit (blank query): validation feeds back with no
@@ -637,7 +637,7 @@ class LiteRTLmLoopTest {
                 FakeTurn(terminal = textTerminal("Hi"), texts = listOf("Hi")),
             )
         )
-        val shortTokens = flow<StreamToken> { drive(short) }.toList()
+        val shortTokens = flow<StreamToken> { drive(short) }.toList().withoutStats()
         assertThat(shortTokens.filterIsInstance<StreamToken.ToolCompleted>()).isEmpty()
         assertThat(shortTokens.filterIsInstance<StreamToken.ToolStatus>()).isEmpty()
         coVerify(exactly = 0) { ddg.search(any(), any(), any(), any()) }
@@ -692,7 +692,7 @@ class LiteRTLmLoopTest {
                 FakeTurn(terminal = textTerminal("Final"), texts = listOf("Final")),
             )
         )
-        flow<StreamToken> { drive(transport) }.toList()
+        flow<StreamToken> { drive(transport) }.toList().withoutStats()
 
         // includeImages=true ALWAYS: the DDG leg ignores it (no image
         // API); loop search calls fuse zero images unless the fused
@@ -738,7 +738,7 @@ class LiteRTLmLoopTest {
                 FakeTurn(terminal = textTerminal("Final"), texts = listOf("Final")),
             )
         )
-        val tokens = flow<StreamToken> { drive(transport) }.toList()
+        val tokens = flow<StreamToken> { drive(transport) }.toList().withoutStats()
 
         val completed = tokens.filterIsInstance<StreamToken.ToolCompleted>()
         assertThat(completed).hasSize(2)
@@ -767,7 +767,7 @@ class LiteRTLmLoopTest {
                 ),
             )
         )
-        val tokens = flow<StreamToken> { drive(transport) }.toList()
+        val tokens = flow<StreamToken> { drive(transport) }.toList().withoutStats()
 
         assertThat(tokens.last())
             .isEqualTo(StreamToken.Done(reasoning = "Cómo te puedo ayudar"))
@@ -784,7 +784,7 @@ class LiteRTLmLoopTest {
                 ),
             )
         )
-        val tokens = flow<StreamToken> { drive(transport) }.toList()
+        val tokens = flow<StreamToken> { drive(transport) }.toList().withoutStats()
 
         assertThat(tokens.last())
             .isEqualTo(StreamToken.Done(reasoning = "línea1\nlínea2 final"))
@@ -806,7 +806,7 @@ class LiteRTLmLoopTest {
                 ),
             )
         )
-        val tokens = flow<StreamToken> { drive(transport) }.toList()
+        val tokens = flow<StreamToken> { drive(transport) }.toList().withoutStats()
 
         // FakeTransport delivers texts before thoughts; what matters is
         // Thinking tokens arrive live, in order, ahead of the final Done.
@@ -831,10 +831,14 @@ class LiteRTLmLoopTest {
                 ),
             )
         )
-        val tokens = flow<StreamToken> { drive(transport) }.toList()
+        val tokens = flow<StreamToken> { drive(transport) }.toList().withoutStats()
 
         assertThat(tokens.filterIsInstance<StreamToken.Thinking>())
             .containsExactly(StreamToken.Thinking("real"))
         assertThat(tokens.last()).isEqualTo(StreamToken.Done(reasoning = "real"))
     }
 }
+
+/** Done carries clock-dependent speed stats (TurnStats); these tests pin token order/content only. */
+private fun List<StreamToken>.withoutStats(): List<StreamToken> =
+    map { if (it is StreamToken.Done) it.copy(stats = null) else it }

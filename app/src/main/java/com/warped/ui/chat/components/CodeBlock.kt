@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -44,6 +43,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -73,6 +74,7 @@ import kotlinx.coroutines.withContext
 import androidx.compose.ui.window.Popup
 import androidx.annotation.StringRes
 import com.warped.R
+import com.warped.ui.theme.WarpedTheme
 import timber.log.Timber
 
 // ─────────────────────────────────────────────────────────────
@@ -113,9 +115,11 @@ fun CodeBlock(
     // ── Syntax highlighting state ────────────────────────────
     var tokens by remember { mutableStateOf<List<SyntaxToken>>(emptyList()) }
 
-    // Code blocks always use dark variant regardless of system theme
-    val variant = syntaxTheme.darkVariant
-    val bgCode = Color(variant[TokenType.BACKGROUND]?.argb ?: 0xFF1E1E1E.toInt())
+    // App theme (not system night mode) decides which variant is shown.
+    val isDarkTheme = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val variant = if (isDarkTheme) syntaxTheme.darkVariant else syntaxTheme.lightVariant
+    val bgCode = variant[TokenType.BACKGROUND]?.let { Color(it.argb) }
+        ?: MaterialTheme.colorScheme.surfaceContainerHigh
 
     // Code font sizing — scale wired from AdvancedPreferences
     val codeFontSize = (13f * codeFontScale).sp
@@ -151,7 +155,7 @@ fun CodeBlock(
     }
 
     // ── Resolve target colors per token type ──────────────────
-    val plainArgb = variant[TokenType.PLAIN]?.argb ?: 0xFFFFFFFF.toInt()
+    val plainArgb = variant[TokenType.PLAIN]?.argb ?: MaterialTheme.colorScheme.onSurface.toArgb()
     val plainColor = Color(plainArgb)
 
     val keywordTarget = Color(variant[TokenType.KEYWORD]?.argb ?: plainArgb)
@@ -236,7 +240,7 @@ fun CodeBlock(
     val syntaxIssue = remember(code) { detectSyntaxIssues(code) }
 
     Surface(
-        shape = RoundedCornerShape(12.dp),
+        shape = MaterialTheme.shapes.medium,
         color = bgCode,
         modifier = modifier.fillMaxWidth().padding(vertical = 10.dp)
     ) {
@@ -284,7 +288,7 @@ fun CodeBlock(
                         modifier = Modifier
                             .width(1.dp)
                             .fillMaxHeight()
-                            .background(Color.Gray.copy(alpha = 0.2f)),
+                            .background(plainColor.copy(alpha = 0.2f)),
                     )
                 }
 
@@ -327,7 +331,7 @@ fun CodeBlock(
                         text = pluralStringResource(R.plurals.code_show_all_fmt, lineCount, lineCount),
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Medium,
-                        color = Color.White.copy(alpha = 0.7f),
+                        color = plainColor.copy(alpha = 0.7f),
                     )
                 }
             }
@@ -346,7 +350,7 @@ fun CodeBlock(
                     Text(
                         text = stringResource(R.string.code_show_less),
                         fontSize = 12.sp,
-                        color = Color.White.copy(alpha = 0.5f),
+                        color = plainColor.copy(alpha = 0.5f),
                     )
                 }
             }
@@ -452,7 +456,7 @@ private fun CodeHeaderBar(
                     Icons.Outlined.Warning,
                     contentDescription = stringResource(R.string.cd_syntax_issue),
                     modifier = Modifier.size(16.dp),
-                    tint = Color(0xFFE6A817),
+                    tint = WarpedTheme.extendedColors.warning,
                 )
             }
 
@@ -462,12 +466,12 @@ private fun CodeHeaderBar(
                     offset = IntOffset(0, -40),
                 ) {
                     Surface(
-                        color = Color(0xFF424242),
-                        shape = RoundedCornerShape(4.dp),
+                        color = MaterialTheme.colorScheme.inverseSurface,
+                        shape = MaterialTheme.shapes.extraSmall,
                     ) {
                         Text(
                             text = stringResource(syntaxIssue),
-                            color = Color.White,
+                            color = MaterialTheme.colorScheme.inverseOnSurface,
                             fontSize = 12.sp,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                         )
@@ -506,14 +510,14 @@ private fun CodeHeaderBar(
                             Icons.Outlined.Check,
                             contentDescription = stringResource(R.string.copied),
                             modifier = Modifier.size(16.dp),
-                            tint = Color(0xFF4CAF50),
+                            tint = WarpedTheme.extendedColors.success,
                         )
                         Spacer(Modifier.width(4.dp))
                         Text(
                             text = stringResource(R.string.copied),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
-                            color = Color(0xFF4CAF50),
+                            color = WarpedTheme.extendedColors.success,
                             lineHeight = 16.sp,
                         )
                     }

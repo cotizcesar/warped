@@ -189,6 +189,24 @@ class FreshRowTest {
     }
 
     @Test
+    fun `new chat after process death reuses the persisted empty row`() = runTest {
+        // Fresh ViewModel = no in-memory freshConversationId (process was
+        // killed). The DB still holds an empty unbound row: reuse it.
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val f = build(modelPath = null)
+        coEvery { f.chatRepository.findReusableEmptyConversation() } returns 42L
+        runCurrent()
+
+        f.vm.newConversation()
+        advanceUntilIdle()
+
+        coVerify(exactly = 0) {
+            f.chatRepository.createConversation(any(), any(), any(), any())
+        }
+        assertThat(f.vm.transcriptState.value.conversationId).isEqualTo(42L)
+    }
+
+    @Test
     fun `first send claims the fresh row for the chosen model`() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val modelFile = File(tempDir, "m.litertlm").apply { writeText("fake") }
@@ -203,6 +221,32 @@ class FreshRowTest {
         coVerify(exactly = 1) {
             f.chatRepository.updateConversationBinding(
                 conversationId = 100L,
+                providerType = ProviderType.LITE_RT_LM,
+                modelId = modelFile.absolutePath,
+                endpointId = 0,
+            )
+        }
+    }
+
+    @Test
+    fun `first send claims a DB-reused fresh row too`() = runTest {
+        // Regression (device, 2026-11-27): the row reused from the DB after a
+        // process death was not marked fresh, so the first send never bound
+        // the model and the chat reopened with "Select a model".
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val modelFile = File(tempDir, "m.litertlm").apply { writeText("fake") }
+        val f = build(modelFile.absolutePath)
+        coEvery { f.chatRepository.findReusableEmptyConversation() } returns 42L
+        runCurrent()
+
+        f.vm.newConversation()
+        advanceUntilIdle()
+        f.vm.sendMessage("hola")
+        advanceUntilIdle()
+
+        coVerify(exactly = 1) {
+            f.chatRepository.updateConversationBinding(
+                conversationId = 42L,
                 providerType = ProviderType.LITE_RT_LM,
                 modelId = modelFile.absolutePath,
                 endpointId = 0,

@@ -143,6 +143,7 @@ class SingleSelectionTest {
         every { engineManager.scheduleUnload() } just Runs
         every { memoryChecker.shouldWarn(any()) } returns false
         every { memoryChecker.canLoadModel(any()) } returns true
+        every { memoryChecker.canLoadModel(any(), any()) } returns true
         every { advancedPreferences.syntaxTheme } returns flowOf(SyntaxTheme.MONOKAI)
         every { advancedPreferences.codeFontScale } returns flowOf(1.0f)
         every { advancedPreferences.thinkingEnabled } returns flowOf(false)

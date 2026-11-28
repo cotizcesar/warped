@@ -49,9 +49,27 @@ class MemoryChecker @Inject constructor(
      * remains possible — load failures surface as errors, never silent.
      */
     fun canLoadModel(modelSizeBytes: Long): Boolean {
-        val avail = getMemoryInfo().availableBytes
-        return fitsInMemory(modelSizeBytes, avail)
+        val info = getMemoryInfo()
+        return fitsInMemory(modelSizeBytes, info.availableBytes, reserveFor(info.totalBytes, modelSizeBytes))
     }
+
+    /**
+     * Same check when switching away from an already-mounted model of
+     * [reclaimableModelBytes]: its resident set is released before the new
+     * init, so it counts as available. Without this, switching models on a
+     * 2 GB phone was refused because the OLD model still occupied the RAM.
+     */
+    fun canLoadModel(modelSizeBytes: Long, reclaimableModelBytes: Long): Boolean {
+        val info = getMemoryInfo()
+        val reclaimed = (reclaimableModelBytes.coerceAtLeast(0) * RESIDENT_FRACTION).toLong()
+        return fitsInMemory(modelSizeBytes, info.availableBytes + reclaimed, reserveFor(info.totalBytes, modelSizeBytes))
+    }
+
+    /**
+     * Android Go / ≤3 GB devices. Drives the smaller KV reserve here and the
+     * ultra-low smart preset (short context ⇒ much smaller KV cache).
+     */
+    fun isLowRamDevice(): Boolean = LowRamDevice.isLowRam(context)
 
     fun shouldWarn(modelSizeBytes: Long): Boolean {
         val memInfo = getMemoryInfo()
@@ -61,13 +79,35 @@ class MemoryChecker @Inject constructor(
     companion object {
         private const val RESIDENT_FRACTION = 0.6
         private const val KV_RESERVE_BYTES = 512L * 1024L * 1024L
+        /** Low-RAM devices run the ULTRA_LOW preset (≤1024 ctx) — far smaller KV cache. */
+        private const val LOW_RAM_KV_RESERVE_BYTES = 256L * 1024L * 1024L
         private const val HEADROOM_FRACTION = 0.9
+        private const val LOW_RAM_TOTAL_BYTES = LowRamDevice.LOW_RAM_TOTAL_BYTES
+
+        private const val MIN_KV_RESERVE_BYTES = 128L * 1024L * 1024L
+
+        /**
+         * KV/runtime reserve scaled to the model: KV cache grows with layer
+         * count/width, so a 270M model needs a fraction of a 4B model's.
+         * A flat 512 MiB refused a 289 MB model with 737 MB free (device
+         * evidence, Pixel 8, 2026-11-27) — and on 2 GB phones it blocked
+         * exactly the tiny models that fit. Half the file size, clamped to
+         * [128 MiB, cap], with a lower cap on low-RAM devices (short ctx).
+         */
+        internal fun reserveFor(totalBytes: Long, modelSizeBytes: Long = Long.MAX_VALUE): Long {
+            val cap = if (totalBytes in 1..LOW_RAM_TOTAL_BYTES) LOW_RAM_KV_RESERVE_BYTES else KV_RESERVE_BYTES
+            return (modelSizeBytes / 2).coerceIn(MIN_KV_RESERVE_BYTES, cap)
+        }
 
         /**
          * Pure core of [canLoadModel] — unit-testable without Android.
          */
-        internal fun fitsInMemory(modelSizeBytes: Long, availableBytes: Long): Boolean {
-            val estimatedNeed = (modelSizeBytes * RESIDENT_FRACTION).toLong() + KV_RESERVE_BYTES
+        internal fun fitsInMemory(
+            modelSizeBytes: Long,
+            availableBytes: Long,
+            reserveBytes: Long = KV_RESERVE_BYTES,
+        ): Boolean {
+            val estimatedNeed = (modelSizeBytes * RESIDENT_FRACTION).toLong() + reserveBytes
             return estimatedNeed <= (availableBytes * HEADROOM_FRACTION).toLong()
         }
     }

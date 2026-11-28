@@ -29,6 +29,11 @@ class ChatRepositoryImpl @Inject constructor(
     override fun observeConversations(): Flow<List<Conversation>> =
         conversationDao.observeAll().map { list -> list.map { it.toDomain() } }
 
+    override fun searchConversations(query: String): Flow<List<Conversation>> {
+        val escaped = query.trim().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        return conversationDao.observeSearch(escaped).map { list -> list.map { it.toDomain() } }
+    }
+
     override suspend fun loadConversation(conversationId: Long): Pair<Conversation, List<ChatMessage>>? {
         val conv = conversationDao.getById(conversationId) ?: return null
         val entities = messageDao.getByConversation(conversationId)
@@ -71,8 +76,14 @@ class ChatRepositoryImpl @Inject constructor(
     }
 
     override suspend fun updateConversationTitle(conversationId: Long, title: String) {
-        val entity = conversationDao.getById(conversationId) ?: return
-        conversationDao.upsert(entity.copy(title = title, updatedAt = System.currentTimeMillis()))
+        // Column update only — never re-insert the row (cascade-delete hazard).
+        conversationDao.updateTitle(conversationId, title, System.currentTimeMillis())
+    }
+
+    override suspend fun findReusableEmptyConversation(): Long? = conversationDao.findEmptyUnboundId()
+
+    override suspend fun setSystemPrompt(conversationId: Long, prompt: String?) {
+        conversationDao.updateSystemPrompt(conversationId, prompt?.trim()?.takeIf { it.isNotEmpty() })
     }
 
     override suspend fun getConversationTitle(conversationId: Long): String? {

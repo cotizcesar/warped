@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -44,8 +43,8 @@ fun WarpedAlertDialog(
     icon: @Composable (() -> Unit)? = null,
     title: @Composable (() -> Unit)? = null,
     text: @Composable (() -> Unit)? = null,
-    shape: Shape = RoundedCornerShape(12.dp),
-    containerColor: Color = Color(0xFF2B2B29),
+    shape: Shape = MaterialTheme.shapes.medium,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
     tonalElevation: Dp = 0.dp
 ) {
     Dialog(
@@ -76,7 +75,7 @@ fun WarpedAlertDialog(
                         LocalTextStyle provides MaterialTheme.typography.titleMedium.copy(
                             fontWeight = FontWeight.SemiBold
                         ),
-                        LocalContentColor provides Color(0xFFECECEC)
+                        LocalContentColor provides MaterialTheme.colorScheme.onSurface
                     ) {
                         title()
                     }
@@ -85,7 +84,7 @@ fun WarpedAlertDialog(
                 if (text != null) {
                     CompositionLocalProvider(
                         LocalTextStyle provides MaterialTheme.typography.bodyMedium,
-                        LocalContentColor provides Color(0xFF9CA3AF)
+                        LocalContentColor provides MaterialTheme.colorScheme.onSurfaceVariant
                     ) {
                         text()
                     }

@@ -25,7 +25,8 @@ object InferenceModule {
 
     @Provides
     @Singleton
-    fun provideBackendDetector(): BackendDetector = BackendDetector()
+    fun provideBackendDetector(@ApplicationContext context: Context): BackendDetector =
+        BackendDetector(preferCpu = com.warped.data.local.inference.LowRamDevice.isLowRam(context))
 
     @Provides
     @Singleton

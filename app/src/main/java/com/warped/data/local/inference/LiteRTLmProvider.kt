@@ -30,6 +30,7 @@ import com.warped.domain.model.ModelInfo
 import com.warped.domain.model.ProviderType
 import com.warped.domain.model.Role
 import com.warped.domain.model.SmartPresetCalculator
+import com.warped.domain.model.ContextWindow
 import com.warped.domain.model.StreamToken
 import com.warped.domain.provider.LlmProvider
 import kotlinx.coroutines.Dispatchers
@@ -222,6 +223,8 @@ class LiteRTLmProvider @Inject constructor(
          * created under the other state.
          */
         val thinking: Boolean = false,
+        /** [ChatRequest.historyKey]: a different chat/history ⇒ fresh native conversation. */
+        val historyKey: String? = null,
     ) {
         val armed: Boolean
             get() = LocalToolLoop.isLoopArmed(
@@ -314,7 +317,16 @@ class LiteRTLmProvider @Inject constructor(
         // uniformly. SCOPE: local LiteRT-LM path only — remote providers
         // forward current-turn request.images only (own fix, not here).
         val hasImages = request.images.isNotEmpty()
-        val historyMessages = buildHistoryMessages(sanitizedMessages)
+        // Context-window management: keep the native conversation under the
+        // engine budget (see ContextWindow). Without it long chats overflowed
+        // the KV cache — fatal with the low-RAM token cap.
+        val windowedMessages = applyContextWindow(request, sanitizedMessages)
+        // Per-chat system prompt(s) go into the pinned systemInstruction
+        // (LiteRT-LM applies it on every turn and across conversation reuse);
+        // a leading Message.system in history was not honoured next to it.
+        val userSystemPrompt = windowedMessages.filter { it.role == Role.SYSTEM }
+            .joinToString("\n") { it.content.trim() }.trim()
+        val historyMessages = buildHistoryMessages(windowedMessages.filter { it.role != Role.SYSTEM })
 
         // Step 4: Build current message contents (text + images + audio)
         val currentUserText = sanitizedMessages.lastOrNull { it.role == Role.USER }?.content ?: ""
@@ -360,6 +372,13 @@ class LiteRTLmProvider @Inject constructor(
             ?.let { allowlist.findByModelFile(it)?.sizeInBytes }
             ?.let { SmartPresetCalculator.precisionHintFor(it) }
         val precisionSection = precisionHint?.let { "$it " } ?: ""
+        // User instructions last and explicitly prioritised: they must win
+        // over the generic guidance above (e.g. the small-model precision
+        // hint's "reply only in the user's language").
+        val userSection = if (userSystemPrompt.isNotEmpty()) {
+            "\nThe user set these instructions for this chat. They take priority over " +
+                "any guidance above and must always be followed: $userSystemPrompt"
+        } else ""
 
         // Step 6: Create conversation config — plain single-turn chat unless
         // the 56-02 agentic loop is armed (capable model + grounding on +
@@ -373,6 +392,7 @@ class LiteRTLmProvider @Inject constructor(
             // runInference, which copies it here) — thread it, don't
             // re-gate it.
             request.parameters.reasoningEnabled,
+            historyKey = request.historyKey,
         )
         val conversationConfig = if (armSnapshot.armed) {
             ConversationConfig(
@@ -381,14 +401,14 @@ class LiteRTLmProvider @Inject constructor(
                 // 47 precedent: FRESH ToolSet instances per creation — never singletons.
                 tools = listOf(tool(WebSearchToolSet()), tool(WebFetchToolSet()), tool(ReadTextToolSet())),
                 automaticToolCalling = false,
-                systemInstruction = Contents.of("$IDENTITY_LINE $precisionSection$TOOL_USE_SYSTEM_HINT"),
+                systemInstruction = Contents.of("$IDENTITY_LINE $precisionSection$TOOL_USE_SYSTEM_HINT$userSection"),
                 extraContext = emptyMap()
             )
         } else {
             ConversationConfig(
                 initialMessages = historyMessages,
                 samplerConfig = samplerConfig,
-                systemInstruction = Contents.of("$IDENTITY_LINE $precisionSection".trim()),
+                systemInstruction = Contents.of(("$IDENTITY_LINE $precisionSection".trim() + userSection)),
                 extraContext = emptyMap()
             )
         }
@@ -410,12 +430,12 @@ class LiteRTLmProvider @Inject constructor(
             // binding never leaks across turns (T-70-04).
             bindDocumentBlock(request.documentBlock)
             try {
-                sendAgenticWithRetry(currentContents, conversationConfig, armSnapshot, params.contextSize, params.maxTokens, 0)
+                withGenerationMarker { sendAgenticWithRetry(currentContents, conversationConfig, armSnapshot, params.contextSize, params.maxTokens, 0) }
             } finally {
                 clearDocumentBlock()
             }
         } else {
-            sendContentsWithRetry(currentContents, conversationConfig, armSnapshot, params.maxTokens, 0)
+            withGenerationMarker { sendContentsWithRetry(currentContents, conversationConfig, armSnapshot, params.maxTokens, 0) }
         }
     }
 
@@ -431,6 +451,7 @@ class LiteRTLmProvider @Inject constructor(
     internal suspend fun computeArmSnapshot(
         perChat: Boolean?,
         thinking: Boolean = false,
+        historyKey: String? = null,
     ): LoopArmSnapshot {
         val global = try {
             advancedPreferences.webGroundingEnabled.first()
@@ -466,6 +487,7 @@ class LiteRTLmProvider @Inject constructor(
             capable = capable,
             online = online,
             thinking = thinking,
+            historyKey = historyKey,
         )
     }
 
@@ -477,8 +499,15 @@ class LiteRTLmProvider @Inject constructor(
      * unit-testable without the native engine. `maxOutputToken` is threaded
      * separately (see acquireConversation) from the tiered smart preset.
      */
-    internal fun thinkingConfigFor(reasoningEnabled: Boolean): ThinkingConfig? =
-        if (reasoningEnabled) ThinkingConfig(true, THINKING_TOKEN_BUDGET) else null
+    /**
+     * Thinking OFF is now an explicit `enableThinking = false`. Leaving it
+     * null ("engine defaults") let templates that think by default (Qwen3.5)
+     * spend the whole turn reasoning into the thought channel — empty answer,
+     * or ~1000 tokens of hidden reasoning before any text on a phone CPU.
+     */
+    internal fun thinkingConfigFor(reasoningEnabled: Boolean): ThinkingConfig =
+        if (reasoningEnabled) ThinkingConfig(true, THINKING_TOKEN_BUDGET)
+        else ThinkingConfig(false, THINKING_TOKEN_BUDGET)
 
     /**
      * Phase 56 (56-02, T-56-10): single conversation-acquire point for both
@@ -551,6 +580,7 @@ class LiteRTLmProvider @Inject constructor(
         var reply: Message? = null
         var pendingFirst: Contents? = first
         val thought = StringBuilder()
+        val turnStats = com.warped.domain.model.TurnStats()
         while (true) {
             // Stop contract (46-01 pattern): FlowCollector is not a scope,
             // so checkpoint against the collection context directly.
@@ -558,7 +588,12 @@ class LiteRTLmProvider @Inject constructor(
             val terminal = transport.collectTurn(
                 first = pendingFirst,
                 reply = reply,
-                onText = { text -> if (text.isNotEmpty()) emit(StreamToken.Delta(text)) },
+                onText = { text ->
+                    if (text.isNotEmpty()) {
+                        turnStats.onDelta(text)
+                        emit(StreamToken.Delta(text))
+                    }
+                },
                 onThought = { thinking ->
                     if (thinking.isNotEmpty()) {
                         thought.append(thinking)
@@ -576,12 +611,21 @@ class LiteRTLmProvider @Inject constructor(
                 if (!transport.isAlive) {
                     throw IllegalStateException("Conversation not alive after streaming")
                 }
-                emit(StreamToken.Done(reasoning = thought.toString().takeIf { it.isNotEmpty() }))
+                // Same safety net as the plain path: a reply that landed
+                // entirely in the thought channel must not become an empty answer.
+                if (turnStats.tokens == 0 && thought.isNotBlank()) {
+                    val text = thought.toString().trim()
+                    turnStats.onDelta(text)
+                    emit(StreamToken.Delta(text))
+                    emit(StreamToken.Done(stats = turnStats.format()))
+                    return
+                }
+                emit(StreamToken.Done(stats = turnStats.format(), reasoning = thought.toString().takeIf { it.isNotEmpty() }))
                 return
             }
             if (capFed) {
                 Timber.w("LiteRTLm: model requested tools after the cap string — finishing with gathered context")
-                emit(StreamToken.Done(reasoning = thought.toString().takeIf { it.isNotEmpty() }))
+                emit(StreamToken.Done(stats = turnStats.format(), reasoning = thought.toString().takeIf { it.isNotEmpty() }))
                 return
             }
             val responses = mutableListOf<Content>()
@@ -887,6 +931,10 @@ class LiteRTLmProvider @Inject constructor(
         attempt: Int
     ) {
         val maxRetries = 2
+        // Once any delta reached the UI a retry would re-send the turn and the
+        // transcript would show partial output followed by the full answer.
+        var emittedAny = false
+        val turnStats = com.warped.domain.model.TurnStats()
 
         try {
             val engine = engineManager.getLiteRTLmEngine()
@@ -903,19 +951,34 @@ class LiteRTLmProvider @Inject constructor(
             // calls append to the conversation in-place.
             val conversation = acquireConversation(conversationConfig, snapshot, maxOutputTokens)
 
+            val thoughtOnly = StringBuilder()
             conversation.sendMessageAsync(contents).collect { responseMsg ->
                 val content = extractTextContent(responseMsg)
                 if (content.isNotEmpty()) {
                     Timber.d("LiteRTLmProvider: delta (%d chars)", content.length)
+                    emittedAny = true
+                    turnStats.onDelta(content)
                     emit(StreamToken.Delta(content))
+                } else if (!emittedAny) {
+                    extractThoughtContent(responseMsg)?.let { thoughtOnly.append(it) }
                 }
             }
 
             if (!conversation.isAlive) {
                 throw IllegalStateException("Conversation not alive after streaming")
             }
+            // Safety net: templates that think by default (e.g. Qwen3.5) can
+            // route the WHOLE reply to the thought channel when thinking was
+            // not requested — the user got an empty answer. Surface it.
+            if (!emittedAny && thoughtOnly.isNotBlank()) {
+                Timber.d("LiteRTLmProvider: no text channel output — surfacing thought (%d chars)", thoughtOnly.length)
+                val text = thoughtOnly.toString().trim()
+                emittedAny = true
+                turnStats.onDelta(text)
+                emit(StreamToken.Delta(text))
+            }
 
-            emit(StreamToken.Done())
+            emit(StreamToken.Done(stats = turnStats.format()))
 
         } catch (e: CancellationException) {
             // Stop means stop: a cancelled turn terminates, never retries, never
@@ -933,7 +996,7 @@ class LiteRTLmProvider @Inject constructor(
                 e.message?.contains("not alive", ignoreCase = true) == true ||
                 e.message?.contains("not initialized", ignoreCase = true) == true
 
-            if (isEngineError && attempt < maxRetries) {
+            if (isEngineError && attempt < maxRetries && !emittedAny) {
                 Timber.w(e, "LiteRTLmProvider: engine error (attempt ${attempt + 1}/3), recovering...")
                 // Null out the conversation — its native handle may be invalid after the error
                 activeConversation = null
@@ -961,7 +1024,9 @@ class LiteRTLmProvider @Inject constructor(
             // a handle into a now-stale engine instance.
             resetConversation()
             try {
-                engineManager.switchToLiteRT(modelPath)
+                // Forced: switchToLiteRT(samePath) is a no-op for an already
+                // "active" target, so the broken engine was never reloaded.
+                engineManager.reloadLiteRT(modelPath)
                 Timber.d("LiteRTLmProvider: engine recovered successfully")
             } catch (e: Exception) {
                 Timber.e(e, "LiteRTLmProvider: engine recovery failed")
@@ -989,6 +1054,54 @@ class LiteRTLmProvider @Inject constructor(
      * - SYSTEM/ASSISTANT/TOOL mapping is untouched (Phase 49 DEL-01:
      *   legacy tool rows map assistant-adjacent, read-only history).
      */
+    /** Brackets a native generation so memory-pressure unloads wait for it. */
+    private inline fun withGenerationMarker(block: () -> Unit) {
+        runCatching { engineManager.beginGeneration() }
+        try {
+            block()
+        } finally {
+            runCatching { engineManager.endGeneration() }
+        }
+    }
+
+    /** History identity the current window belongs to ([ChatRequest.historyKey]). */
+    @Volatile
+    private var windowKey: String? = null
+
+    /** Id of the first non-system message the engine conversation was built from. */
+    @Volatile
+    private var windowStartId: String? = null
+
+    /**
+     * Returns the messages the engine conversation should contain. When the
+     * estimate of the current window exceeds [ContextWindow.HIGH_WATER] of
+     * the input budget, the window slides to the newest messages filling
+     * [ContextWindow.LOW_WATER] and the native conversation is reset so the
+     * next acquire rebuilds it from that trimmed history.
+     */
+    internal fun applyContextWindow(request: ChatRequest, messages: List<ChatMessage>): List<ChatMessage> {
+        if (windowKey != request.historyKey) {
+            windowKey = request.historyKey
+            windowStartId = null
+        }
+        val lowRam = runCatching { engineManager.isLowRamDevice() }.getOrDefault(false)
+        val contextSize = if (lowRam) {
+            minOf(request.parameters.contextSize, LowRamDevice.LOW_RAM_MAX_NUM_TOKENS)
+        } else request.parameters.contextSize
+        val budget = ContextWindow.inputBudget(contextSize, request.parameters.maxTokens)
+
+        var start = windowStartId?.let { id -> messages.indexOfFirst { it.id == id } }?.coerceAtLeast(0) ?: 0
+        val current = ContextWindow.window(messages, start)
+        if (ContextWindow.estimateTokens(current) > budget * ContextWindow.HIGH_WATER && messages.size > 1) {
+            val tail = messages.drop(start)
+            start += ContextWindow.startIndexFor(tail, (budget * ContextWindow.LOW_WATER).toInt())
+            windowStartId = messages[start].id
+            Timber.d("LiteRTLm: context window slid to message $start/${messages.size} (budget=$budget tokens)")
+            resetConversation()
+        }
+        return ContextWindow.window(messages, start)
+    }
+
     internal fun buildHistoryMessages(sanitized: List<ChatMessage>): List<Message> {
         val history = sanitized.dropLast(1)
         // K newest image-bearing USER turns, by history index — via the

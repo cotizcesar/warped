@@ -9,7 +9,17 @@ private val UNORDERED_LIST_REGEX = Regex("^[\\-\\*]\\s+(.+)")
 private val ORDERED_LIST_REGEX = Regex("^(\\d+)\\.\\s+(.+)")
 private val INLINE_CODE_REGEX = Regex("`([^`]+)`")
 
-fun parseMarkdown(text: String, languageDetector: LanguageDetector): List<MarkdownBlock> {
+/**
+ * @param detectLanguages false while a reply is streaming: heuristic language
+ *   detection on every code block for every streamed chunk was O(n²) CPU on
+ *   the main thread, competing with inference on slow phones. Explicit fence
+ *   languages still apply; detection runs once the reply completes.
+ */
+fun parseMarkdown(
+    text: String,
+    languageDetector: LanguageDetector,
+    detectLanguages: Boolean = true,
+): List<MarkdownBlock> {
     if (text.isBlank()) return emptyList()
 
     val lines = text.lines()
@@ -38,7 +48,11 @@ fun parseMarkdown(text: String, languageDetector: LanguageDetector): List<Markdo
     fun flushCodeBlock() {
         if (codeLines.isNotEmpty()) {
             val code = codeLines.joinToString("\n").trimEnd('\n')
-            val resolvedLang = languageDetector.detect(codeLang.ifBlank { null }, code)
+            val resolvedLang = if (detectLanguages || codeLang.isNotBlank()) {
+                languageDetector.detect(codeLang.ifBlank { null }, code)
+            } else {
+                "plaintext"
+            }
             result.add(MarkdownBlock.CodeBlock(language = resolvedLang, code = code))
             codeLines.clear()
         }

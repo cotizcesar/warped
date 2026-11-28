@@ -1,9 +1,8 @@
 package com.warped.data.local.db.dao
 
 import androidx.room.Dao
-import androidx.room.Insert
-import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Upsert
 import com.warped.data.local.db.entity.ConversationEntity
 import kotlinx.coroutines.flow.Flow
 
@@ -12,11 +11,31 @@ interface ConversationDao {
     @Query("SELECT * FROM conversations ORDER BY updated_at DESC")
     fun observeAll(): Flow<List<ConversationEntity>>
 
+    /**
+     * Drawer search: conversations whose title OR any message contains
+     * [query] (case-insensitive LIKE; `\` escapes the wildcards).
+     */
+    @Query(
+        "SELECT * FROM conversations WHERE title LIKE '%' || :query || '%' ESCAPE '\\' " +
+            "OR id IN (SELECT conversation_id FROM messages WHERE content LIKE '%' || :query || '%' ESCAPE '\\') " +
+            "ORDER BY updated_at DESC"
+    )
+    fun observeSearch(query: String): Flow<List<ConversationEntity>>
+
     @Query("SELECT * FROM conversations WHERE id = :id")
     suspend fun getById(id: Long): ConversationEntity?
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    // @Upsert, NOT @Insert(REPLACE): SQLite REPLACE deletes the old row
+    // first, and the ON DELETE CASCADE foreign key on messages then wiped
+    // every message of the conversation (e.g. on retitle).
+    @Upsert
     suspend fun upsert(conversation: ConversationEntity): Long
+
+    @Query("UPDATE conversations SET system_prompt = :prompt WHERE id = :id")
+    suspend fun updateSystemPrompt(id: Long, prompt: String?)
+
+    @Query("UPDATE conversations SET title = :title, updated_at = :timestamp WHERE id = :id")
+    suspend fun updateTitle(id: Long, title: String, timestamp: Long)
 
     @Query("UPDATE conversations SET updated_at = :timestamp WHERE id = :id")
     suspend fun updateTimestamp(id: Long, timestamp: Long)
@@ -43,6 +62,17 @@ interface ConversationDao {
     // model — no schema change, plain column update.
     @Query("UPDATE conversations SET provider_type = :providerType, model_id = :modelId, endpoint_id = :endpointId, updated_at = :timestamp WHERE id = :id")
     suspend fun updateBinding(id: Long, providerType: String, modelId: String?, endpointId: Long, timestamp: Long)
+
+    /**
+     * Newest UNBOUND (no model) conversation without messages — the "fresh
+     * row" New Chat can reuse. The in-memory id is lost on process death
+     * (common on 2 GB phones), which littered one empty row per restart.
+     */
+    @Query(
+        "SELECT c.id FROM conversations c WHERE c.model_id IS NULL AND NOT EXISTS " +
+            "(SELECT 1 FROM messages m WHERE m.conversation_id = c.id) ORDER BY c.updated_at DESC LIMIT 1"
+    )
+    suspend fun findEmptyUnboundId(): Long?
 
     @Query("DELETE FROM conversations")
     suspend fun deleteAll()

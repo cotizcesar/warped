@@ -33,4 +33,23 @@ class MemoryCheckerFitTest {
     fun `empty device edge loads nothing`() {
         assertThat(MemoryChecker.fitsInMemory(100 * MiB, 0)).isFalse()
     }
+
+    @Test
+    fun `tiny model loads with modest free RAM (device evidence 289MB vs 737MB free)`() {
+        val reserve = MemoryChecker.reserveFor(totalBytes = 7_600L * MiB, modelSizeBytes = 290 * MiB)
+        assertThat(MemoryChecker.fitsInMemory(290 * MiB, 737 * MiB, reserve)).isTrue()
+    }
+
+    @Test
+    fun `reserve scales with model size and caps lower on low-RAM devices`() {
+        assertThat(MemoryChecker.reserveFor(7_600L * MiB, 100 * MiB)).isEqualTo(128 * MiB)
+        assertThat(MemoryChecker.reserveFor(7_600L * MiB, 4_000 * MiB)).isEqualTo(512 * MiB)
+        assertThat(MemoryChecker.reserveFor(1_900L * MiB, 4_000 * MiB)).isEqualTo(256 * MiB)
+    }
+
+    @Test
+    fun `2 GB phone can load Gemma 3 1B with about 700 MB free`() {
+        val reserve = MemoryChecker.reserveFor(1_900L * MiB, 557 * MiB)
+        assertThat(MemoryChecker.fitsInMemory(557 * MiB, 700 * MiB, reserve)).isTrue()
+    }
 }

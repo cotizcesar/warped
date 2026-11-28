@@ -343,19 +343,23 @@ class LMStudioProvider(
                         var hasTokens = false
                         var sawSse = false
                         val bodyAccumulator = StringBuilder()
+                        var streamFailure: IOException? = null
+                        // An `error` event already terminated the turn — a trailing
+                        // Done would persist the partial answer next to the banner.
+                        var sawErrorEvent = false
 
                         try {
                             while (!source.exhausted()) {
                                 val line = source.readUtf8Line() ?: break
                                 bodyAccumulator.appendLine(line)
                                 when {
-                                    line.startsWith("event: ") -> {
-                                        currentEvent = line.removePrefix("event: ").trim()
+                                    line.startsWith("event:") -> {
+                                        currentEvent = line.removePrefix("event:").trim()
                                         sawSse = true
                                     }
-                                    line.startsWith("data: ") -> {
+                                    line.startsWith("data:") -> {
                                         sawSse = true
-                                        val data = line.removePrefix("data: ").trim()
+                                        val data = line.removePrefix("data:").trim()
                                         if (data == "[DONE]") break
                                         try {
                                             val eventType = currentEvent.ifBlank {
@@ -372,6 +376,7 @@ class LMStudioProvider(
                                                 handleSseEvent(eventType, event).forEach {
                                                     send(it)
                                                     if (it is StreamToken.Delta) hasTokens = true
+                                                    if (it is StreamToken.Error) sawErrorEvent = true
                                                 }
                                             }
                                             if (eventType == "chat.end") {
@@ -384,7 +389,12 @@ class LMStudioProvider(
                                     line.isEmpty() -> { currentEvent = "" }
                                 }
                             }
-                        } catch (e: IOException) { Timber.e(e, "LMStudio: SSE stream read failed") }
+                        } catch (e: IOException) {
+                            // A mid-stream drop must not be reported as a finished
+                            // answer (Done) — surface it, unless the user stopped.
+                            if (!call.isCanceled()) streamFailure = e
+                            Timber.e(e, "LMStudio: SSE stream read failed")
+                        }
 
                         // WR-06: only attempt the non-streaming decode for a true JSON
                         // body (never saw SSE framing). When SSE events arrived but
@@ -413,7 +423,10 @@ class LMStudioProvider(
                                 }
                             } catch (e: Exception) { Timber.e(e, "LMStudio: non-streaming JSON parse failed") }
                         }
-                        if (currentCoroutineContext().isActive) {
+                        val failure = streamFailure
+                        if (failure != null && currentCoroutineContext().isActive) {
+                            trySend(StreamToken.Error("Connection lost: ${failure.message ?: "stream interrupted"}"))
+                        } else if (currentCoroutineContext().isActive && !sawErrorEvent) {
                             trySend(StreamToken.Done(statsText, null))
                         }
                     }
@@ -424,8 +437,15 @@ class LMStudioProvider(
             currentCall = null
             throw e
         } catch (e: IOException) {
-            // Includes IOException("Canceled") from Call.cancel() teardown — silent.
-            Timber.d(e, "LMStudio: chat transport closed")
+            // IOException("Canceled") from Call.cancel() teardown is silent;
+            // anything else (server off, DNS, timeout) must reach the UI or the
+            // spinner never stops.
+            if (call.isCanceled()) {
+                Timber.d(e, "LMStudio: chat transport closed")
+            } else {
+                Timber.e(e, "LMStudio: chat transport failed")
+                trySend(StreamToken.Error("Connection failed: ${e.message ?: e.javaClass.simpleName}"))
+            }
         } catch (e: Exception) {
             Timber.e(e, "LMStudio: chat failed")
             trySend(StreamToken.Error("Connection failed: ${e.message}"))

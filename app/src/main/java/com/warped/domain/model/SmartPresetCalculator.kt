@@ -24,6 +24,9 @@ object SmartPresetCalculator {
 
     private const val LOW_THRESHOLD_MB = 4 * 1024L
     private const val HIGH_THRESHOLD_MB = 8 * 1024L
+    private const val ULTRA_LOW_TOTAL_MB = 3 * 1024L
+    private const val MID_TOTAL_MB = 6 * 1024L
+    private const val HIGH_TOTAL_MB = 10 * 1024L
 
     fun calculate(
         memoryInfo: MemoryInfo,
@@ -39,8 +42,14 @@ object SmartPresetCalculator {
         val totalGb = totalMb / 1024f
         val modelSizeGb = modelMb / 1024f
 
+        // Tier from TOTAL RAM first: a 12 GB phone with 3 GB momentarily free
+        // is not a 2 GB Go phone. Free RAM then only refines (headroom below).
+        val ultraLow = totalMb in 1..ULTRA_LOW_TOTAL_MB
         val tier = when {
-            freeMb < LOW_THRESHOLD_MB -> MemoryTier.LOW
+            ultraLow -> MemoryTier.LOW
+            totalMb >= HIGH_TOTAL_MB && freeMb >= LOW_THRESHOLD_MB -> MemoryTier.HIGH
+            totalMb in 1 until MID_TOTAL_MB -> MemoryTier.LOW
+            freeMb < LOW_THRESHOLD_MB / 2 -> MemoryTier.LOW
             freeMb >= HIGH_THRESHOLD_MB -> MemoryTier.HIGH
             else -> MemoryTier.MID
         }
@@ -49,10 +58,15 @@ object SmartPresetCalculator {
             (freeMb - modelMb).toFloat() / freeMb.toFloat()
         } else 0f
 
-        val (contextSize, maxTokens, threads) = when (tier) {
+        val (contextSize, maxTokens, threads) = when {
+            // ≤3 GB total (Android Go class): short context keeps the KV
+            // cache small enough to coexist with the OS and the model.
+            ultraLow -> Triple(1024, 512, 2)
+            else -> when (tier) {
             MemoryTier.LOW -> Triple(2048, 1024, 2)
             MemoryTier.MID -> Triple(4096, 2048, 4)
             MemoryTier.HIGH -> Triple(8192, 4096, 6)
+            }
         }
 
         val adjustedContext = if (headroomFactor < 0.2f && tier == MemoryTier.LOW) {

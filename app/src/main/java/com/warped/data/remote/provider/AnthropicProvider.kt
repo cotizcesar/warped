@@ -545,7 +545,7 @@ class AnthropicProvider(
                     ?: return AnthropicRoundResult(error = "Empty response")
                 val source = responseBody.source()
                 val firstLine = source.readUtf8Line() ?: ""
-                val isSse = firstLine.startsWith("event: ") || firstLine.startsWith("data: ")
+                val isSse = firstLine.startsWith("event:") || firstLine.startsWith("data:")
                 var hasTokens = false
                 val textParts = mutableListOf<String>()
                 val accumulator = ToolCallAccumulator()
@@ -637,8 +637,8 @@ class AnthropicProvider(
                         }
                         return false
                     }
-                    if (firstLine.startsWith("data: ")) {
-                        if (feedEvent(firstLine.removePrefix("data: ").trim())) {
+                    if (firstLine.startsWith("data:")) {
+                        if (feedEvent(firstLine.removePrefix("data:").trim())) {
                             // A single-line `message_stop`/`error` ends the round.
                             pendingError?.let { return AnthropicRoundResult(error = it) }
                             return AnthropicRoundResult(
@@ -651,8 +651,8 @@ class AnthropicProvider(
                         while (!source.exhausted()) {
                             val line = source.readUtf8Line() ?: break
                             when {
-                                line.startsWith("data: ") -> {
-                                    val data = line.removePrefix("data: ").trim()
+                                line.startsWith("data:") -> {
+                                    val data = line.removePrefix("data:").trim()
                                     if (feedEvent(data)) break
                                 }
                                 line.isEmpty() -> { /* frame separator */ }
@@ -792,9 +792,9 @@ class AnthropicProvider(
                 while (!source.exhausted()) {
                     val line = source.readUtf8Line() ?: break
                     when {
-                        line.startsWith("event: ") -> { /* no-op */ }
-                        line.startsWith("data: ") -> {
-                            val data = line.removePrefix("data: ").trim()
+                        line.startsWith("event:") -> { /* no-op */ }
+                        line.startsWith("data:") -> {
+                            val data = line.removePrefix("data:").trim()
                             try {
                                 val event = json.decodeFromString<AnthropicSseEvent>(data)
                                 when (event.type) {

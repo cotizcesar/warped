@@ -1,6 +1,5 @@
 package com.warped.ui.chat.components
 
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -18,6 +17,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -86,44 +86,53 @@ fun MarkdownText(
         EntryPoints.get(appContext, MarkdownEntryPoint::class.java).languageDetector()
     }
 
-    val blocks = remember(text, detector) {
-        parseMarkdown(text, detector)
+    val blocks = remember(text, detector, isStreaming) {
+        parseMarkdown(text, detector, detectLanguages = !isStreaming)
     }
 
-    val isDark = isSystemInDarkTheme()
+    // App theme (not system night mode) decides which variant is shown.
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val variant = if (isDark) codeTheme.darkVariant else codeTheme.lightVariant
     val bgCodeColor = Color(variant.getValue(TokenType.BACKGROUND).argb)
     val inlineCodeBgColor = bgCodeColor.copy(alpha = 0.25f)
     val defaultFontSize = fontSize?.sp ?: MaterialTheme.typography.bodyMedium.fontSize
 
-    val baseStyle = SpanStyle(
-        fontStyle = fontStyle ?: FontStyle.Normal,
-        fontSize = defaultFontSize,
-    )
+    val baseStyle = remember(fontStyle, defaultFontSize) {
+        SpanStyle(
+            fontStyle = fontStyle ?: FontStyle.Normal,
+            fontSize = defaultFontSize,
+        )
+    }
 
     // Citation affordance: MaterialTheme primary resolves to the app coral
-    // (PrimaryLight/PrimaryDark = 0xFFD97757 in theme/Color.kt), so the
+    // (scheme primary in theme/Color.kt, or the dynamic primary), so the
     // theme token is used rather than a literal. Marker glyphs stay
     // byte-identical — only an underline + tint is added.
-    val citationStyle: SpanStyle? = onCitationClick?.let {
-        SpanStyle(
-            color = MaterialTheme.colorScheme.primary,
-            textDecoration = TextDecoration.Underline,
-        )
+    val citationColor = MaterialTheme.colorScheme.primary
+    val hasCitations = onCitationClick != null
+    val citationStyle: SpanStyle? = remember(hasCitations, citationColor) {
+        if (hasCitations) {
+            SpanStyle(color = citationColor, textDecoration = TextDecoration.Underline)
+        } else null
     }
 
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         blocks.forEach { block ->
             when (block) {
                 is MarkdownBlock.TextBlock -> {
-                    val annotated = parseInlineMarkdownAsAnnotatedString(
-                        text = block.text,
-                        baseStyle = baseStyle,
-                        inlineCodeBgColor = inlineCodeBgColor,
-                        onCitationClick = onCitationClick,
-                        citationStyle = citationStyle
-                            ?: SpanStyle(textDecoration = TextDecoration.Underline),
-                    )
+                    // Memoized per block: while streaming only the LAST block
+                    // changes, so earlier paragraphs keep the same
+                    // AnnotatedString instance and their Text skips recomposition.
+                    val annotated = remember(block.text, baseStyle, inlineCodeBgColor, citationStyle, hasCitations) {
+                        parseInlineMarkdownAsAnnotatedString(
+                            text = block.text,
+                            baseStyle = baseStyle,
+                            inlineCodeBgColor = inlineCodeBgColor,
+                            onCitationClick = onCitationClick,
+                            citationStyle = citationStyle
+                                ?: SpanStyle(textDecoration = TextDecoration.Underline),
+                        )
+                    }
                     CitationAwareText(
                         annotated = annotated,
                         baseColor = baseColor,
@@ -175,14 +184,16 @@ fun MarkdownText(
                             val prefix = if (block.ordered) "${i + 1}. " else "\u2022  "
                             Row {
                                 Text(prefix, fontSize = defaultFontSize)
-                                val annotated = parseInlineMarkdownAsAnnotatedString(
-                                    text = item,
-                                    baseStyle = baseStyle,
-                                    inlineCodeBgColor = inlineCodeBgColor,
-                                    onCitationClick = onCitationClick,
-                                    citationStyle = citationStyle
-                                        ?: SpanStyle(textDecoration = TextDecoration.Underline),
-                                )
+                                val annotated = remember(item, baseStyle, inlineCodeBgColor, citationStyle, hasCitations) {
+                                    parseInlineMarkdownAsAnnotatedString(
+                                        text = item,
+                                        baseStyle = baseStyle,
+                                        inlineCodeBgColor = inlineCodeBgColor,
+                                        onCitationClick = onCitationClick,
+                                        citationStyle = citationStyle
+                                            ?: SpanStyle(textDecoration = TextDecoration.Underline),
+                                    )
+                                }
                                 CitationAwareText(
                                     annotated = annotated,
                                     baseColor = baseColor,

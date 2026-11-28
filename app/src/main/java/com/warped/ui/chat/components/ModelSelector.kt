@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Storage
@@ -38,6 +37,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.warped.R
+import com.warped.ui.theme.WarpedTheme
 import com.warped.domain.model.Endpoint
 import com.warped.domain.model.LocalModel
 import com.warped.domain.model.ProviderType
@@ -185,7 +185,7 @@ fun ModelSelectorSheet(
                         onNavigateToCatalog()
                     },
                     modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(8.dp)
+                    shape = MaterialTheme.shapes.small
                 ) {
                     Text(
                         stringResource(R.string.drawer_empty_download_cta),
@@ -198,7 +198,7 @@ fun ModelSelectorSheet(
                         onNavigateToEndpoints()
                     },
                     modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(8.dp)
+                    shape = MaterialTheme.shapes.small
                 ) {
                     Text(
                         stringResource(R.string.selector_add_endpoint),
@@ -230,16 +230,16 @@ private fun ModelRow(
     onClick: () -> Unit
 ) {
     val (pillColor, pillText) = when (typePill) {
-        "LiteRT-LM" -> Color(0xFF4CAF50) to "LiteRT-LM"
-        else -> Color(0xFF2196F3) to "Net"
+        "LiteRT-LM" -> WarpedTheme.extendedColors.success to "LiteRT-LM"
+        else -> MaterialTheme.colorScheme.tertiary to "Net"
     }
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick),
-        color = if (isSelected) Color(0xFF2B2B29)
+        color = if (isSelected) MaterialTheme.colorScheme.surfaceContainerHigh
                 else Color.Transparent,
-        border = if (isSelected) BorderStroke(1.dp, Color(0xFFD97757)) else null
+        border = if (isSelected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null
     ) {
         Row(
             modifier = Modifier

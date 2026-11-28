@@ -1,5 +1,6 @@
 package com.warped.ui.benchmark
 
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -38,11 +39,24 @@ import com.warped.ui.benchmark.components.ModelDropdown
 @Composable
 fun BenchmarkScreen(
     viewModel: BenchmarkViewModel = hiltViewModel(),
+    onBack: (() -> Unit)? = null,
 ) {
     val ui by viewModel.uiState.collectAsStateWithLifecycle()
     Scaffold(
         topBar = {
-            TopAppBar(title = { Text(stringResource(R.string.bench_title)) })
+            TopAppBar(
+                title = { Text(stringResource(R.string.bench_title)) },
+                navigationIcon = {
+                    if (onBack != null) {
+                        androidx.compose.material3.IconButton(onClick = onBack) {
+                            androidx.compose.material3.Icon(
+                                androidx.compose.material.icons.Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = stringResource(R.string.back)
+                            )
+                        }
+                    }
+                }
+            )
         },
     ) { padding ->
         Column(

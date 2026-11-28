@@ -1,5 +1,6 @@
 package com.warped.ui.promptlab
 
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -49,6 +50,7 @@ import com.warped.ui.promptlab.components.templateDisplayDescription
 @Composable
 fun PromptLabScreen(
     viewModel: PromptLabViewModel = hiltViewModel(),
+    onBack: (() -> Unit)? = null,
 ) {
     val ui by viewModel.ui.collectAsStateWithLifecycle()
     val codeTheme by viewModel.codeTheme.collectAsStateWithLifecycle()
@@ -66,7 +68,21 @@ fun PromptLabScreen(
     }
 
     Scaffold(
-        topBar = { TopAppBar(title = { Text(stringResource(R.string.lab_title)) }) },
+        topBar = {
+            TopAppBar(
+                title = { Text(stringResource(R.string.lab_title)) },
+                navigationIcon = {
+                    if (onBack != null) {
+                        androidx.compose.material3.IconButton(onClick = onBack) {
+                            androidx.compose.material3.Icon(
+                                androidx.compose.material.icons.Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = stringResource(R.string.back)
+                            )
+                        }
+                    }
+                }
+            )
+        },
         snackbarHost = { SnackbarHost(snackbarHostState) { Snackbar(it) } },
     ) { padding ->
         Column(

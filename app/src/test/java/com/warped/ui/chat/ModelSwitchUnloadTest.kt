@@ -122,6 +122,7 @@ class ModelSwitchUnloadTest {
         every { engineManager.unloadCurrent() } answers { loadedPath = null }
         val memoryChecker = mockk<MemoryChecker>()
         every { memoryChecker.canLoadModel(any()) } returns canLoad
+        every { memoryChecker.canLoadModel(any(), any()) } returns canLoad
         every { memoryChecker.shouldWarn(any()) } returns false
         every { memoryChecker.getMemoryInfo() } returns
             MemoryInfo(

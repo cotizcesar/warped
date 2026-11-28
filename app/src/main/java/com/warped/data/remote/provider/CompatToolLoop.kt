@@ -410,7 +410,7 @@ internal object CompatToolLoop {
                     ?: return CompatRoundResult(error = "Empty response")
                 val source = responseBody.source()
                 val firstLine = source.readUtf8Line() ?: ""
-                val isSse = firstLine.startsWith("event: ") || firstLine.startsWith("data: ")
+                val isSse = firstLine.startsWith("event:") || firstLine.startsWith("data:")
                 var hasTokens = false
                 val accumulator = ToolCallAccumulator()
 
@@ -438,8 +438,8 @@ internal object CompatToolLoop {
                     var toolFinishSeen = false
                     var streamTruncated = false
                     var reasoningOpen = false
-                    if (firstLine.startsWith("data: ")) {
-                        val data = firstLine.removePrefix("data: ").trim()
+                    if (firstLine.startsWith("data:")) {
+                        val data = firstLine.removePrefix("data:").trim()
                         try {
                             val choice = parseSseChoice(json, data)
                             if (choice?.finishReason == TOOL_CALLS_FINISH_REASON) toolFinishSeen = true
@@ -469,9 +469,9 @@ internal object CompatToolLoop {
                             when {
                                 // "event: " lines carry no payload — the type
                                 // rides inside each data JSON object.
-                                line.startsWith("event: ") -> { /* no-op */ }
-                                line.startsWith("data: ") -> {
-                                    val data = line.removePrefix("data: ").trim()
+                                line.startsWith("event:") -> { /* no-op */ }
+                                line.startsWith("data:") -> {
+                                    val data = line.removePrefix("data:").trim()
                                     if (data == "[DONE]") {
                                         if (reasoningOpen) emit(StreamToken.Delta("</think>"))
                                         break
@@ -507,7 +507,11 @@ internal object CompatToolLoop {
                         Timber.e(e, "CompatLoop: SSE stream read failed")
                     }
                     // WR-04: never execute a truncated partial accumulation.
-                    if (streamTruncated && !toolFinishSeen && accumulator.hasCalls()) {
+                    // A truncated plain-text stream is also a failure: reporting
+                    // it as a normal round persisted the cut-off answer as complete.
+                    if (streamTruncated && !toolFinishSeen &&
+                        (accumulator.hasCalls() || kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive != false)
+                    ) {
                         return CompatRoundResult(error = "Connection failed: stream truncated")
                     }
                     return CompatRoundResult(

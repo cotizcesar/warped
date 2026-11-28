@@ -38,11 +38,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.warped.R
+import com.warped.ui.theme.WarpedTheme
 
 /** Left-column width: 10.dp status dot + 12.dp header gap. */
 private val DotColumnWidth = 22.dp
@@ -96,8 +96,8 @@ fun ModelCard(
 
     Card(
         modifier = modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF2B2B29)),
-        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+        shape = MaterialTheme.shapes.medium,
         onClick = { if (expandable) expanded = !expanded }
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
@@ -125,7 +125,7 @@ fun ModelCard(
                             Text(
                                 text = ramText,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFF9CA3AF),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1
                             )
                         }
@@ -139,28 +139,28 @@ fun ModelCard(
                             CapabilityIconBadge(
                                 icon = rememberVectorPainter(image = Icons.Filled.TextFields),
                                 contentDescription = stringResource(R.string.cap_text),
-                                color = Color(0xFF9CA3AF)
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         if (vision) CapabilityIconBadge(
                             icon = rememberVectorPainter(image = Icons.Filled.Visibility),
                             contentDescription = stringResource(R.string.badge_vision),
-                            color = Color(0xFF64B5F6)
+                            color = MaterialTheme.colorScheme.secondary
                         )
                         if (audio) CapabilityIconBadge(
                             icon = rememberVectorPainter(image = Icons.Filled.Audiotrack),
                             contentDescription = stringResource(R.string.badge_audio),
-                            color = Color(0xFF4CAF50)
+                            color = WarpedTheme.extendedColors.success
                         )
                         if (reasoning) CapabilityIconBadge(
                             icon = painterResource(id = com.warped.R.drawable.neurology_24),
                             contentDescription = stringResource(R.string.badge_thinking),
-                            color = Color(0xFFFF9800)
+                            color = MaterialTheme.colorScheme.primary
                         )
                         if (tools) CapabilityIconBadge(
                             icon = rememberVectorPainter(image = Icons.Filled.Build),
                             contentDescription = stringResource(R.string.badge_tools),
-                            color = Color(0xFF2196F3)
+                            color = MaterialTheme.colorScheme.tertiary
                         )
                     }
                 }
@@ -169,7 +169,7 @@ fun ModelCard(
                         Icon(
                             Icons.Filled.Tune,
                             stringResource(R.string.cd_parameters),
-                            tint = Color(0xFF9CA3AF),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -212,7 +212,7 @@ private fun StatusDot(connected: Boolean) {
         modifier = Modifier
             .size(10.dp)
             .clip(CircleShape)
-            .background(if (connected) Color(0xFF4CAF50) else Color(0xFF6B7280))
+            .background(if (connected) WarpedTheme.extendedColors.success else MaterialTheme.colorScheme.outline)
     )
 }
 
@@ -220,13 +220,13 @@ private fun StatusDot(connected: Boolean) {
 private fun ModelMetaChip(text: String) {
     Surface(
         shape = RoundedCornerShape(6.dp),
-        color = Color(0xFF3A3A38)
+        color = MaterialTheme.colorScheme.surfaceContainerHighest
     ) {
         Text(
             text = text,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
             style = MaterialTheme.typography.labelSmall,
-            color = Color(0xFF9CA3AF),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1
         )
     }

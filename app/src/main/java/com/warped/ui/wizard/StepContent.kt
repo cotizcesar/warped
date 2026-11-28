@@ -1,12 +1,10 @@
 package com.warped.ui.wizard
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -14,10 +12,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.warped.R
 
-private val CardBg = Color(0xFF2B2B29)
-private val Accent = Color(0xFFD97757)
-private val TextPrimary = Color(0xFFECECEC)
-private val TextSecondary = Color(0xFF9CA3AF)
 
 @Composable
 fun StepContent(
@@ -34,8 +28,8 @@ fun StepContent(
     ) {
         Card(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = CardBg)
+            shape = MaterialTheme.shapes.large,
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
         ) {
             Column(
                 modifier = Modifier
@@ -46,13 +40,13 @@ fun StepContent(
                 Icon(
                     imageVector = step.icon,
                     contentDescription = stringResource(step.titleRes),
-                    tint = Accent,
+                    tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(48.dp)
                 )
                 Spacer(Modifier.height(20.dp))
                 Text(
                     text = stringResource(step.titleRes),
-                    color = TextPrimary,
+                    color = MaterialTheme.colorScheme.onSurface,
                     fontSize = 22.sp,
                     fontWeight = FontWeight.Bold,
                     textAlign = TextAlign.Center
@@ -60,7 +54,7 @@ fun StepContent(
                 Spacer(Modifier.height(12.dp))
                 Text(
                     text = contextDescription(step, contextData),
-                    color = TextSecondary,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 15.sp,
                     textAlign = TextAlign.Center,
                     lineHeight = 22.sp
@@ -99,16 +93,16 @@ private fun ContextBadge(step: WizardStep, contextData: WizardContextData) {
     }
     if (text.isNotEmpty()) {
         Surface(
-            shape = RoundedCornerShape(8.dp),
+            shape = MaterialTheme.shapes.small,
             color = if (contextData.litertlmModelCount > 0 ||
                 contextData.endpointCount > 0 || contextData.presetCount > 0 || contextData.chatCount > 0
-            ) Accent.copy(alpha = 0.15f) else TextSecondary.copy(alpha = 0.1f)
+            ) MaterialTheme.colorScheme.primary.copy(alpha = 0.15f) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.1f)
         ) {
             Text(
                 text = text,
                 color = if (contextData.litertlmModelCount > 0 ||
                     contextData.endpointCount > 0 || contextData.presetCount > 0 || contextData.chatCount > 0
-                ) Accent else TextSecondary,
+                ) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)

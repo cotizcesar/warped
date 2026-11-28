@@ -116,6 +116,7 @@ class MountOnPickTest {
         every { engineManager.scheduleUnload() } just Runs
         every { memoryChecker.shouldWarn(any()) } returns false
         every { memoryChecker.canLoadModel(any()) } returns true
+        every { memoryChecker.canLoadModel(any(), any()) } returns true
         every { advancedPreferences.syntaxTheme } returns flowOf(SyntaxTheme.MONOKAI)
         every { advancedPreferences.codeFontScale } returns flowOf(1.0f)
         every { advancedPreferences.thinkingEnabled } returns flowOf(false)
@@ -156,7 +157,19 @@ class MountOnPickTest {
 
         verify(timeout = 5000) { f.activeModelSelection.markLocalLoading(modelPath, null) }
         verify(timeout = 5000) { f.engineManager.switchToLiteRT(modelPath) }
-        verify(timeout = 5000) { f.activeModelSelection.connectLocal(modelPath, ProviderType.LITE_RT_LM, null) }
+        // connectLocal resumes on the TEST Main dispatcher after the real-thread
+        // mount: pump the scheduler while waiting (a bare timeout-verify never
+        // advanced it — flaky under load).
+        val deadline = System.currentTimeMillis() + 5000
+        var connected = false
+        while (!connected && System.currentTimeMillis() < deadline) {
+            advanceUntilIdle()
+            connected = runCatching {
+                verify { f.activeModelSelection.connectLocal(modelPath, ProviderType.LITE_RT_LM, null) }
+            }.isSuccess
+            if (!connected) Thread.sleep(25)
+        }
+        verify { f.activeModelSelection.connectLocal(modelPath, ProviderType.LITE_RT_LM, null) }
     }
 
     @Test

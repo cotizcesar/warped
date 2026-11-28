@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.warped.data.local.preferences.AdvancedPreferences
 import com.warped.domain.model.SyntaxTheme
+import com.warped.domain.model.ThemeMode
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -42,6 +43,28 @@ class SettingsViewModel @Inject constructor(
             advancedPreferences.webGroundingEnabled.collect { enabled ->
                 _uiState.update { it.copy(webGroundingEnabled = enabled) }
             }
+        }
+        viewModelScope.launch(coroutineExceptionHandler) {
+            advancedPreferences.themeMode.collect { mode ->
+                _uiState.update { it.copy(themeMode = mode) }
+            }
+        }
+        viewModelScope.launch(coroutineExceptionHandler) {
+            advancedPreferences.dynamicColorEnabled.collect { enabled ->
+                _uiState.update { it.copy(dynamicColorEnabled = enabled) }
+            }
+        }
+    }
+
+    fun setThemeMode(mode: ThemeMode) {
+        viewModelScope.launch(coroutineExceptionHandler) {
+            advancedPreferences.setThemeMode(mode)
+        }
+    }
+
+    fun setDynamicColorEnabled(enabled: Boolean) {
+        viewModelScope.launch(coroutineExceptionHandler) {
+            advancedPreferences.setDynamicColorEnabled(enabled)
         }
     }
 

@@ -99,7 +99,13 @@ class ChatViewModel @Inject constructor(
      */
     @Suppress("unused")
     private val modelAllowlistRepository: ModelAllowlistRepository,
-    @param:ApplicationContext private val context: Context
+    @param:ApplicationContext private val context: Context,
+    /** Text shared from other apps → input draft (optional: tests omit it). */
+    private val sharedTextInbox: com.warped.util.SharedTextInbox? = null,
+    /** Read-aloud (optional: tests omit it). */
+    private val speechReader: com.warped.util.SpeechReader? = null,
+    /** Foreground keep-alive during generation (optional: tests omit it). */
+    private val generationKeepAlive: com.warped.data.local.generation.GenerationKeepAlive? = null,
 ) : ViewModel() {
 
     // 48-01 (PERF-14): single-owner sub-states. Each field is written ONLY
@@ -662,6 +668,9 @@ class ChatViewModel @Inject constructor(
             // Phase 70 fix (WR-02): set immediately before runInference
             // collection; see the finally below.
             var consumed = false
+            // Foreground keep-alive (shortService) for the whole turn so a
+            // backgrounded answer is not killed with the process.
+            generationKeepAlive?.begin()
             try {
                 // Lazy model load (quick-task lazy-model-load): selection
                 // only marks pending — the engine mounts here on the first
@@ -1034,11 +1043,20 @@ class ChatViewModel @Inject constructor(
                     }
                 }
                 val historyMessages = _transcript.value.messages
-                val requestMessages = if (doGround && historyMessages.isNotEmpty()) {
+                // Gate on "the user text was augmented" (grounding OR a fused
+                // document), not on doGround alone — with web grounding off the
+                // attached document was silently dropped from the request.
+                val baseMessages = if (requestUserText != userMessage.content && historyMessages.isNotEmpty()) {
                     historyMessages.dropLast(1) + historyMessages.last().copy(content = requestUserText)
                 } else {
                     historyMessages
                 }
+                // Per-chat system prompt leads the request (never persisted as
+                // a transcript row). Stable id so the context window keeps it.
+                val chatSystemPrompt = _systemPrompt.value
+                val requestMessages = if (chatSystemPrompt != null) {
+                    listOf(ChatMessage(id = "system-prompt", role = Role.SYSTEM, content = chatSystemPrompt)) + baseMessages
+                } else baseMessages
                 val request = ChatRequest(
                     messages = requestMessages,
                     parameters = _connection.value.generationParameters.copy(
@@ -1053,6 +1071,9 @@ class ChatViewModel @Inject constructor(
                     // 70-02: turn-bound document block for the
                     // `read_text_file` executor branch (all drivers).
                     documentBlock = sentDocBlock,
+                    // System prompt is part of the identity: editing it rebuilds
+                    // the local engine conversation (it only applies at creation).
+                    historyKey = "$conversationId:${historyEpoch.get()}:${chatSystemPrompt?.hashCode() ?: 0}",
                 )
                 // Phase 49 (DEL-01): single-turn chat — no skills, no tool
                 // loop, no no-tool-support notice. Legacy Role.TOOL history
@@ -1119,7 +1140,12 @@ class ChatViewModel @Inject constructor(
                 helper.runInference(
                     request = request,
                     enableThinking = _input.value.enableThinking && _input.value.supportsThinking,
-                ).shareIn(this, SharingStarted.Eagerly, replay = 1).collect { token ->
+                // Collected directly (cold flow). A per-turn shareIn never
+                // completes, so the turn coroutine stayed suspended until the
+                // NEXT send/Stop: the finally below (attachment clear,
+                // connectivity refresh) never ran on a normal Done, and a
+                // stream ending without Done/Error left the spinner stuck.
+                ).collect { token ->
 
                     when (token) {
                         // Phase 56 (56-02): live tool-execution rows from the
@@ -1364,6 +1390,12 @@ class ChatViewModel @Inject constructor(
                         }
                     }
                 }
+                // Upstream ended without a terminal token (Done/Error): never
+                // leave the UI in a generating state.
+                if (_input.value.isGenerating && turnId == generationSeq.get()) {
+                    updateTranscript { it.copy(isStreaming = false, streamingContent = "", streamingReasoning = "") }
+                    updateInput { it.copy(isGenerating = false, toolCallActive = null) }
+                }
             } catch (e: CancellationException) {
                 // CR-01: Stop means stop — user-initiated cancel is not an error.
                 // Rethrow so structured concurrency observes cancellation; the
@@ -1378,6 +1410,7 @@ class ChatViewModel @Inject constructor(
                 }
                 updateInput { it.copy(isGenerating = false, toolCallActive = null) }
             } finally {
+                generationKeepAlive?.end()
                 // 46-01: clear the serving helper on turn end — but only if no newer
                 // turn has started since (stale-finally guard via turnId/seq).
                 if (turnId == generationSeq.get()) activeHelper = null
@@ -1566,6 +1599,9 @@ class ChatViewModel @Inject constructor(
     }
 
     fun selectConversation(conversationId: Long) {
+        // An answer still streaming for the previous chat would otherwise
+        // render into (and append to) the newly opened one.
+        if (_input.value.isGenerating) stopGeneration()
         // Phase 70 fix (WR-03): per-turn attachment must not leak across
         // conversation boundaries — drop it before loading the new state.
         _attachedDocument.value = null
@@ -1573,6 +1609,7 @@ class ChatViewModel @Inject constructor(
             val result = chatRepository.loadConversation(conversationId)
             if (result != null) {
                 val (conversation, messages) = result
+                _systemPrompt.value = conversation.systemPrompt?.takeIf { it.isNotBlank() }
 
                 // BUG-02: Only unload if the conversation's model differs from the currently loaded engine.
                 // If the same model is already loaded, keep it warm and skip the reload cost.
@@ -1690,15 +1727,19 @@ class ChatViewModel @Inject constructor(
                             }
                         }
                     }
-                    // User decision: opening a chat ALWAYS loads its local
-                    // model in the background (loading indicator on, input
+                    // User decision: opening a chat loads its local
+                    // model in the background (except on low-RAM phones, below) (loading indicator on, input
                     // locked until mounted). The first send never waits
                     // on a cold mount. Already-mounted same model is
                     // skipped; remote conversations mount nothing (helpers
                     // resolve per send). The memory guard inside preload
                     // reports via banner instead of loading when RAM is
                     // short.
-                    if (conversation.providerType == ProviderType.LITE_RT_LM &&
+                    // ≤3 GB phones: no eager mount on open (owner decision
+                    // 2026-11-27) — the model loads on the first send, so just
+                    // opening the app/chat never claims 0.6–2.5 GB.
+                    val lowRam = runCatching { engineManager.isLowRamDevice() }.getOrDefault(false)
+                    if (!lowRam && conversation.providerType == ProviderType.LITE_RT_LM &&
                         engineManager.getActiveEngine()?.modelPath != conversation.modelId) {
                         val mountPath = conversation.modelId
                         activeModelSelection.markLocalLoading(mountPath)
@@ -1714,6 +1755,7 @@ class ChatViewModel @Inject constructor(
     }
 
     fun newConversation() {
+        _systemPrompt.value = null
         // 2026-10-04: New chat stops everything first — an in-flight
         // turn must never stream its answer into the fresh chat (nor
         // keep the transport/engine busy while the user picks).
@@ -1786,13 +1828,19 @@ class ChatViewModel @Inject constructor(
             try {
                 val reuse = freshConversationId?.takeIf {
                     chatRepository.loadConversation(it) != null
-                }
+                } ?: runCatching { chatRepository.findReusableEmptyConversation() }.getOrNull()
+                // A reused empty row must not carry a prompt set before the reset.
+                if (reuse != null) runCatching { chatRepository.setSystemPrompt(reuse, null) }
                 val id = reuse ?: chatRepository.createConversation(
                     title = context.getString(R.string.new_chat),
                     providerType = ProviderType.LITE_RT_LM,
                     modelId = null,
                     endpointId = 0,
-                ).also { freshConversationId = it }
+                )
+                // Both paths are the fresh row: the first send must claim it
+                // (bind the model) — a DB-reused row skipped the claim and the
+                // chat reopened with no model.
+                freshConversationId = id
                 activeModelSelection.saveLastConversation(id)
                 updateTranscript { it.copy(conversationId = id) }
             } catch (e: Exception) {
@@ -1857,6 +1905,56 @@ class ChatViewModel @Inject constructor(
 
     private val conversationDrafts = mutableMapOf<Long?, ChatDraft>()
 
+    /** Pending text shared in from another app (null when none / no inbox in tests). */
+    val sharedText: kotlinx.coroutines.flow.StateFlow<String?> =
+        sharedTextInbox?.pending ?: kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+
+    /**
+     * Called by the VISIBLE chat screen only: several chat destinations (and
+     * ViewModels) are created on a cold start, so consuming in init let a
+     * short-lived instance swallow the share.
+     */
+    fun applySharedText(text: String) {
+        sharedDraftOverride = text
+        updateInputTextExternal { it.copy(inputText = text) }
+    }
+
+    private val _systemPrompt = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+    /** System prompt of the open conversation (null = none). */
+    val systemPrompt: kotlinx.coroutines.flow.StateFlow<String?> = _systemPrompt
+
+    /** Sets/clears the open chat's system prompt and persists it on its row. */
+    fun setSystemPrompt(prompt: String?) {
+        val clean = prompt?.trim()?.takeIf { it.isNotEmpty() }
+        _systemPrompt.value = clean
+        val id = _transcript.value.conversationId ?: return
+        viewModelScope.launch(coroutineExceptionHandler) {
+            try {
+                chatRepository.setSystemPrompt(id, clean)
+            } catch (e: Exception) {
+                Timber.w(e, "Chat: system prompt save failed")
+            }
+        }
+    }
+
+    /** Id of the message being read aloud, or null. */
+    val speakingMessageId: kotlinx.coroutines.flow.StateFlow<String?> =
+        speechReader?.speakingId ?: kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+
+    /** Read an assistant reply aloud (tap again to stop). */
+    fun toggleReadAloud(messageId: String, text: String) {
+        speechReader?.toggle(messageId, text)
+    }
+
+    /** Marks the share as delivered (the screen that applied it stayed visible). */
+    fun consumeSharedText(text: String) {
+        sharedTextInbox?.consume(text)
+    }
+
+    /** Latest text shared in from another app, until a composer restore adopts it. */
+    @Volatile
+    private var sharedDraftOverride: String? = null
+
     /** Snapshot the current composer under [conversationId]; empty composers evict. */
     fun stashComposerDraft(
         conversationId: Long?,
@@ -1902,7 +2000,12 @@ class ChatViewModel @Inject constructor(
      */
     fun restoreComposerDraft(draft: ChatDraft?) {
         stopPlaybackInternal()
-        updateInputTextExternal { it.copy(inputText = draft?.text.orEmpty()) }
+        // A just-shared text wins over an EMPTY restored composer (cold start
+        // via the share sheet restores the last chat, whose draft is empty).
+        val restored = draft?.text?.takeIf { it.isNotEmpty() }
+            ?: sharedDraftOverride?.also { sharedDraftOverride = null }
+            ?: ""
+        updateInputTextExternal { it.copy(inputText = restored) }
         _attachedDocument.value = draft?.document
         val voice = draft?.voice
         val clip = voice?.let { java.io.File(it.path).takeIf { f -> f.exists() } }
@@ -3488,6 +3591,8 @@ class ChatViewModel @Inject constructor(
         // Transcript stays as the fallback (UUID ids of just-sent rows have
         // no numeric key; repository failure must never block the delete).
         val transcriptPath = _transcript.value.messages.firstOrNull { it.id == messageId }?.audioPath
+        // History rewritten: next local turn rebuilds the native conversation.
+        historyEpoch.incrementAndGet()
         viewModelScope.launch(coroutineExceptionHandler) {
             val numericId = messageId.toLongOrNull()
             var repoPath: String? = null
@@ -3642,6 +3747,14 @@ class ChatViewModel @Inject constructor(
      * stacking duplicates. Main-confined in practice (all launches are
      * viewModelScope); synchronized set for the cross-thread reads.
      */
+    /**
+     * Bumped whenever the transcript history is rewritten outside a normal
+     * turn (message delete). Part of [ChatRequest.historyKey] so the local
+     * engine rebuilds its native conversation instead of keeping turns the
+     * user removed in its KV context.
+     */
+    private val historyEpoch = java.util.concurrent.atomic.AtomicLong(0)
+
     private val mountsInFlight =
         java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
@@ -3652,7 +3765,18 @@ class ChatViewModel @Inject constructor(
 
     private suspend fun mountBody(filePath: String) {
         val model = _connection.value.localModels.firstOrNull { it.filePath == filePath }
-        if (model != null && !memoryChecker.canLoadModel(model.sizeBytes)) {
+        // The currently mounted model (if a different one) is closed before
+        // the new init — count its resident set as reclaimable.
+        val loadedPath = engineManager.getActiveEngine()?.modelPath
+        val reclaimable = if (loadedPath != null && loadedPath != filePath) {
+            _connection.value.localModels.firstOrNull { it.filePath == loadedPath }?.sizeBytes ?: 0L
+        } else 0L
+        val fits = model == null || if (reclaimable > 0) {
+            memoryChecker.canLoadModel(model.sizeBytes, reclaimable)
+        } else {
+            memoryChecker.canLoadModel(model.sizeBytes)
+        }
+        if (model != null && !fits) {
             val memInfo = memoryChecker.getMemoryInfo()
             val modelMB = model.sizeBytes / (1024 * 1024)
             val availMB = memInfo.availableBytes / (1024 * 1024)
@@ -3782,6 +3906,10 @@ class ChatViewModel @Inject constructor(
                 conversationModelId = effectiveModelId,
                 conversationProviderType = effectiveProvider
             )
+        }
+        // System prompt set before the row existed: persist it now.
+        _systemPrompt.value?.let { prompt ->
+            runCatching { chatRepository.setSystemPrompt(conversationId, prompt) }
         }
         // Phase 53 (TOGGLE-01): apply a pre-first-send override held as
         // pending, then clear it — subsequent reads hit the row.
@@ -4104,15 +4232,20 @@ class ChatViewModel @Inject constructor(
 
     private fun uriToBase64(uri: Uri): String? {
         return try {
-            val input = context.contentResolver.openInputStream(uri) ?: return null
-            val bytes = input.use { it.readBytes() }
             val mime = context.contentResolver.getType(uri)?.lowercase() ?: "image/png"
             if (mime !in supportedImageTypes) {
                 Timber.w("ChatVM: unsupported image type $mime — only PNG and JPEG are supported")
                 return null
             }
+            // Downscale to ≤1024 px JPEG (see ImageDownscaler): bounded heap,
+            // Room rows under the cursor window, faster vision prefill.
+            val bytes = com.warped.util.ImageDownscaler.downscaleToJpeg(context.contentResolver, uri)
+                ?: return null
             val base64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-            "data:$mime;base64,$base64"
+            "data:image/jpeg;base64,$base64"
+        } catch (e: OutOfMemoryError) {
+            Timber.w(e, "ChatVM: image too large to attach")
+            null
         } catch (_: Exception) {
             null
         }
@@ -4120,6 +4253,7 @@ class ChatViewModel @Inject constructor(
 
     override fun onCleared() {
         super.onCleared()
+        speechReader?.shutdown()
         dictationManager?.destroy()
         dictationManager = null
         // Phase 69 Plan 02 (VMSG-07): destroy the transcript STT manager

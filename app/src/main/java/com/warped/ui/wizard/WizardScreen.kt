@@ -4,7 +4,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.*
@@ -21,9 +20,6 @@ import com.warped.ui.components.PageIndicator
 import com.warped.ui.components.WarpedAlertDialog
 import com.warped.ui.navigation.Screen
 
-private val Accent = Color(0xFFD97757)
-private val TextPrimary = Color(0xFFECECEC)
-private val TextSecondary = Color(0xFF9CA3AF)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -58,9 +54,9 @@ fun WizardScreen(
     if (uiState.showExitConfirm) {
         WarpedAlertDialog(
             onDismissRequest = { viewModel.dismissExitDialog() },
-            title = { Text(stringResource(R.string.wizard_exit_title), color = TextPrimary) },
+            title = { Text(stringResource(R.string.wizard_exit_title), color = MaterialTheme.colorScheme.onSurface) },
             text = {
-                Text(stringResource(R.string.wizard_exit_text), color = TextSecondary)
+                Text(stringResource(R.string.wizard_exit_text), color = MaterialTheme.colorScheme.onSurfaceVariant)
             },
             confirmButton = {
                 TextButton(onClick = onWizardComplete) {
@@ -98,7 +94,7 @@ fun WizardScreen(
                     Column {
                         Text(
                             text = stringResource(currentStep.titleRes),
-                            color = TextPrimary
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                         PageIndicator(
                             pageCount = viewModel.pageCount,
@@ -116,7 +112,7 @@ fun WizardScreen(
         },
         bottomBar = {
             Surface(
-                color = Color(0xFF1F1F1E),
+                color = MaterialTheme.colorScheme.surface,
                 shadowElevation = 8.dp
             ) {
                 // 2026-10-04 Next-only flow: no Back/Skip buttons on
@@ -124,6 +120,11 @@ fun WizardScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        // Edge-to-edge: a plain Surface bottomBar does not
+                        // consume insets — on 3-button navigation (API 28-30,
+                        // most 2 GB phones) Next/Done sat UNDER the nav bar and
+                        // could not be tapped.
+                        .navigationBarsPadding()
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically
@@ -138,8 +139,7 @@ fun WizardScreen(
                                     onWizardComplete()
                                 }
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = Accent),
-                            shape = RoundedCornerShape(12.dp)
+                            shape = MaterialTheme.shapes.medium
                         ) {
                             Icon(
                                 Icons.Filled.Check,
@@ -152,8 +152,7 @@ fun WizardScreen(
                     } else {
                         Button(
                             onClick = { viewModel.skipCurrentStep() },
-                            colors = ButtonDefaults.buttonColors(containerColor = Accent),
-                            shape = RoundedCornerShape(12.dp)
+                            shape = MaterialTheme.shapes.medium
                         ) {
                             Text(
                                 text = if (uiState.isReEntry) stringResource(R.string.wizard_revisar)
@@ -164,7 +163,7 @@ fun WizardScreen(
                 }
             }
         },
-        containerColor = Color(0xFF1F1F1E)
+        containerColor = MaterialTheme.colorScheme.surface
     ) { padding ->
         HorizontalPager(
             state = pagerState,

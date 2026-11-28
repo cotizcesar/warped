@@ -25,4 +25,11 @@ data class ChatRequest(
      * (T-70-04). Never persisted — request-scoped like the fused text.
      */
     val documentBlock: String? = null,
+    /**
+     * Identity of the history this request continues: conversation id +
+     * a VM-side epoch bumped whenever history is rewritten (delete, chat
+     * switch). Stateful local engines rebuild their native conversation when
+     * it changes — otherwise chat B silently continued chat A's KV context.
+     */
+    val historyKey: String? = null,
 )
