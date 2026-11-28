@@ -2,12 +2,14 @@ package com.warped.data.repository
 
 import com.warped.data.local.db.dao.ConversationDao
 import com.warped.data.local.db.dao.GroundedSourceDao
+import com.warped.data.local.db.dao.ImportedConversationRows
 import com.warped.data.local.db.dao.MessageDao
 import com.warped.data.local.db.entity.ConversationEntity
 import com.warped.data.local.db.entity.toDomain
 import com.warped.data.local.db.entity.toEntity
 import com.warped.domain.model.ChatMessage
 import com.warped.domain.model.Conversation
+import com.warped.domain.model.ConversationTranscript
 import com.warped.domain.model.GroundedSource
 import com.warped.domain.model.ProviderType
 import com.warped.domain.model.Role
@@ -237,5 +239,24 @@ class ChatRepositoryImpl @Inject constructor(
 
     override suspend fun setWebOverride(conversationId: Long, override: Boolean?) {
         conversationDao.setWebOverride(conversationId, override)
+    }
+
+    override suspend fun exportAllConversations(): List<ConversationTranscript> =
+        conversationDao.getAll().mapNotNull { exportConversation(it.id) }
+
+    // Additive restore in a single Room transaction (ConversationDao.importConversations):
+    // new ids for every row, original created/updated timestamps preserved.
+    override suspend fun importConversations(transcripts: List<ConversationTranscript>): Int {
+        if (transcripts.isEmpty()) return 0
+        val rows = transcripts.map { t ->
+            ImportedConversationRows(
+                conversation = t.conversation.copy(id = 0).toEntity(),
+                messages = t.messages.map { m ->
+                    m.toEntity(conversationId = 0) to
+                        m.groundedSourceDetails.mapIndexed { index, src -> src.toEntity(messageId = 0, sourceIndex = index) }
+                },
+            )
+        }
+        return conversationDao.importConversations(rows).size
     }
 }

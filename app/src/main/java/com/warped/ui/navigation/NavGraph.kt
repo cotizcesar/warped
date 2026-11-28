@@ -1,6 +1,9 @@
 package com.warped.ui.navigation
 
 import androidx.compose.foundation.Image
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -14,11 +17,19 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.DataObject
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.graphics.Color
@@ -38,6 +49,9 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.warped.R
+import com.warped.data.backup.BackupOutcome
+import com.warped.data.backup.ChatBackupManager
+import com.warped.data.backup.ChatExportFormat
 import com.warped.ui.components.WarpedAlertDialog
 import com.warped.data.local.preferences.WizardPreferences
 import com.warped.domain.repository.ChatRepository
@@ -99,6 +113,58 @@ fun WarpedNavGraph() {
     val activeModelSelection = remember { entryPoint.activeModelSelection() }
     val engineManager = remember { entryPoint.engineManager() }
     val wizardPreferences = remember { entryPoint.wizardPreferences() }
+    val chatBackupManager = remember { entryPoint.chatBackupManager() }
+
+    // Single-chat export (drawer long-press menu). The target survives the
+    // SAF picker even across process death; the launchers live at this
+    // level, not inside a lazy row that may scroll away.
+    var pendingExportId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var pendingExportFormat by rememberSaveable { mutableStateOf<String?>(null) }
+    fun finishExport(uri: android.net.Uri?) {
+        val id = pendingExportId
+        val format = pendingExportFormat?.let { name -> ChatExportFormat.entries.firstOrNull { it.name == name } }
+        pendingExportId = null
+        pendingExportFormat = null
+        if (uri == null || id == null || format == null) return
+        scope.launch {
+            val outcome = chatBackupManager.exportConversation(uri, id, format)
+            val msg = if (outcome is BackupOutcome.Exported) R.string.export_done else R.string.export_failed
+            android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+    val markdownExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument(ChatExportFormat.MARKDOWN.mimeType),
+    ) { uri -> finishExport(uri) }
+    val jsonExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument(ChatExportFormat.JSON.mimeType),
+    ) { uri -> finishExport(uri) }
+    fun startExport(conv: com.warped.domain.model.Conversation, format: ChatExportFormat) {
+        pendingExportId = conv.id
+        pendingExportFormat = format.name
+        val name = ChatBackupManager.suggestedFileName(conv.title, format.extension)
+        if (format == ChatExportFormat.MARKDOWN) markdownExportLauncher.launch(name) else jsonExportLauncher.launch(name)
+    }
+    val shareChooserTitle = stringResource(R.string.export_share_chooser)
+    fun shareMarkdown(conv: com.warped.domain.model.Conversation) {
+        scope.launch {
+            val md = chatBackupManager.conversationMarkdown(conv.id)
+            if (md == null) {
+                android.widget.Toast.makeText(context, R.string.export_failed, android.widget.Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            val text = if (md.length > SHARE_MAX_CHARS) md.take(SHARE_MAX_CHARS) + "\n\n…" else md
+            val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(android.content.Intent.EXTRA_SUBJECT, conv.title)
+                putExtra(android.content.Intent.EXTRA_TEXT, text)
+            }
+            try {
+                context.startActivity(android.content.Intent.createChooser(send, shareChooserTitle))
+            } catch (_: android.content.ActivityNotFoundException) {
+                android.widget.Toast.makeText(context, R.string.export_failed, android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
     val allConversations by chatRepository.observeConversations().collectAsStateWithLifecycle(emptyList())
     // Drawer search over titles AND message content (blank = full list).
     var searchQuery by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
@@ -222,6 +288,8 @@ fun WarpedNavGraph() {
                     LazyColumn(modifier = Modifier.weight(1f)) {
                         items(conversations, key = { it.id }) { conv ->
                             var showDeleteConfirm by remember { mutableStateOf(false) }
+                            var showRowMenu by remember { mutableStateOf(false) }
+                            val haptics = LocalHapticFeedback.current
                             val isActive = conv.id == activeConversationId
                             if (showDeleteConfirm) {
                                 WarpedAlertDialog(
@@ -248,19 +316,29 @@ fun WarpedNavGraph() {
                                     dismissButton = { TextButton(onClick = { showDeleteConfirm = false }) { Text(stringResource(R.string.cancel)) } }
                                 )
                             }
+                            Box {
                             Card(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                                    .clip(MaterialTheme.shapes.medium)
+                                    // Long-press opens the share / export menu.
+                                    .combinedClickable(
+                                        onLongClickLabel = stringResource(R.string.cd_chat_options),
+                                        onLongClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            showRowMenu = true
+                                        },
+                                        onClick = {
+                                            activeConversationId = conv.id
+                                            navController.navigate(Screen.ChatDetail(conv.id)) { launchSingleTop = true }
+                                            scope.launch { drawerState.close() }
+                                        },
+                                    ),
                                 colors = CardDefaults.cardColors(
                                     containerColor = if (isActive) MaterialTheme.colorScheme.surfaceContainerHigh else Color.Transparent
                                 ),
                                 shape = MaterialTheme.shapes.medium,
-                                onClick = {
-                                    activeConversationId = conv.id
-                                    navController.navigate(Screen.ChatDetail(conv.id)) { launchSingleTop = true }
-                                    scope.launch { drawerState.close() }
-                                }
                             ) {
                                 Row(
                                     modifier = Modifier.padding(
@@ -292,6 +370,38 @@ fun WarpedNavGraph() {
                                         )
                                     }
                                 }
+                            }
+                            DropdownMenu(
+                                expanded = showRowMenu,
+                                onDismissRequest = { showRowMenu = false },
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.chat_menu_share)) },
+                                    leadingIcon = { Icon(Icons.Filled.Share, contentDescription = null) },
+                                    onClick = { showRowMenu = false; shareMarkdown(conv) },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.chat_menu_export_md)) },
+                                    leadingIcon = { Icon(Icons.Filled.Description, contentDescription = null) },
+                                    onClick = { showRowMenu = false; startExport(conv, ChatExportFormat.MARKDOWN) },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.chat_menu_export_json)) },
+                                    leadingIcon = { Icon(Icons.Filled.DataObject, contentDescription = null) },
+                                    onClick = { showRowMenu = false; startExport(conv, ChatExportFormat.JSON) },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.chat_menu_export_json_images)) },
+                                    leadingIcon = { Icon(Icons.Filled.Image, contentDescription = null) },
+                                    onClick = { showRowMenu = false; startExport(conv, ChatExportFormat.JSON_WITH_IMAGES) },
+                                )
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.delete), color = MaterialTheme.colorScheme.error) },
+                                    leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                                    onClick = { showRowMenu = false; showDeleteConfirm = true },
+                                )
+                            }
                             }
                         }
                     }
@@ -599,4 +709,8 @@ interface ChatRepoEntryPoint {
     fun activeModelSelection(): com.warped.domain.model.ActiveModelSelection
     fun engineManager(): com.warped.data.local.inference.EngineManager
     fun wizardPreferences(): WizardPreferences
+    fun chatBackupManager(): ChatBackupManager
 }
+
+/** Share-sheet text cap: EXTRA_TEXT rides a Binder transaction (~1 MB limit). */
+private const val SHARE_MAX_CHARS = 100_000

@@ -49,6 +49,7 @@ import com.warped.ui.chat.components.openPlayStoreListing
 @Composable
 fun SettingsScreen(
     viewModel: SettingsViewModel = hiltViewModel(),
+    backupViewModel: ChatBackupViewModel = hiltViewModel(),
     onOpenDrawer: () -> Unit = {},
     onNavigateToWizard: () -> Unit = {},
     onNavigateToPromptLab: () -> Unit = {},
@@ -69,6 +70,14 @@ fun SettingsScreen(
             viewModel.clearMessage()
         }
     }
+    val backupState by backupViewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    LaunchedEffect(backupState.outcome) {
+        val outcome = backupState.outcome ?: return@LaunchedEffect
+        // Show first, then consume: clearing the key earlier would cancel this effect.
+        snackbarHostState.showSnackbar(backupOutcomeMessage(context, outcome, backupState.lastWasRestore))
+        backupViewModel.consumeOutcome()
+    }
 
     Scaffold(
         topBar = {
@@ -84,7 +93,7 @@ fun SettingsScreen(
         snackbarHost = { SnackbarHost(snackbarHostState) }
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
-            GeneralTab(uiState, viewModel, onNavigateToWizard, onNavigateToPromptLab, onNavigateToBenchmark)
+            GeneralTab(uiState, viewModel, backupState, backupViewModel, onNavigateToWizard, onNavigateToPromptLab, onNavigateToBenchmark)
         }
     }
 }
@@ -97,6 +106,8 @@ fun SettingsScreen(
 private fun GeneralTab(
     uiState: SettingsUiState,
     viewModel: SettingsViewModel,
+    backupState: ChatBackupUiState,
+    backupViewModel: ChatBackupViewModel,
     onNavigateToWizard: () -> Unit,
     onNavigateToPromptLab: () -> Unit,
     onNavigateToBenchmark: () -> Unit,
@@ -336,6 +347,15 @@ private fun GeneralTab(
                     }
                 }
             }
+        }
+        // Chat backup / restore (SAF documents, additive import).
+        item {
+            ChatBackupCard(
+                state = backupState,
+                onIncludeImagesChange = backupViewModel::setIncludeImages,
+                onBackup = backupViewModel::backup,
+                onRestore = backupViewModel::restore,
+            )
         }
         // Tools: Prompt Lab + Benchmark (built screens that had no entry point).
         item {

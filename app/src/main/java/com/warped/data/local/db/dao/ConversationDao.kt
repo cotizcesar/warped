@@ -1,9 +1,13 @@
 package com.warped.data.local.db.dao
 
 import androidx.room.Dao
+import androidx.room.Insert
 import androidx.room.Query
+import androidx.room.Transaction
 import androidx.room.Upsert
 import com.warped.data.local.db.entity.ConversationEntity
+import com.warped.data.local.db.entity.GroundedSourceEntity
+import com.warped.data.local.db.entity.MessageEntity
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -24,6 +28,9 @@ interface ConversationDao {
 
     @Query("SELECT * FROM conversations WHERE id = :id")
     suspend fun getById(id: Long): ConversationEntity?
+
+    @Query("SELECT * FROM conversations ORDER BY updated_at DESC")
+    suspend fun getAll(): List<ConversationEntity>
 
     // @Upsert, NOT @Insert(REPLACE): SQLite REPLACE deletes the old row
     // first, and the ON DELETE CASCADE foreign key on messages then wiped
@@ -76,4 +83,39 @@ interface ConversationDao {
 
     @Query("DELETE FROM conversations")
     suspend fun deleteAll()
+
+    // ---- Chat backup import (additive). Plain @Insert (ABORT): ids are
+    // always 0 here so every row is new — an import can never overwrite.
+    @Insert
+    suspend fun insertImportedConversation(conversation: ConversationEntity): Long
+
+    @Insert
+    suspend fun insertImportedMessage(message: MessageEntity): Long
+
+    @Insert
+    suspend fun insertImportedSources(sources: List<GroundedSourceEntity>)
+
+    /**
+     * Inserts every conversation, message and source row in ONE transaction:
+     * a failing restore leaves the database untouched. Source rows are keyed
+     * on the freshly generated message row id. Returns the new conversation ids.
+     */
+    @Transaction
+    suspend fun importConversations(items: List<ImportedConversationRows>): List<Long> =
+        items.map { item ->
+            val conversationId = insertImportedConversation(item.conversation.copy(id = 0))
+            for ((message, sources) in item.messages) {
+                val messageId = insertImportedMessage(message.copy(id = 0, conversationId = conversationId))
+                if (sources.isNotEmpty()) {
+                    insertImportedSources(sources.map { it.copy(id = 0, messageId = messageId) })
+                }
+            }
+            conversationId
+        }
 }
+
+/** Row bundle for [ConversationDao.importConversations]; ids are placeholders. */
+data class ImportedConversationRows(
+    val conversation: ConversationEntity,
+    val messages: List<Pair<MessageEntity, List<GroundedSourceEntity>>>,
+)

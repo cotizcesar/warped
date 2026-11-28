@@ -2,9 +2,11 @@ package com.warped.domain.repository
 
 import com.warped.domain.model.ChatMessage
 import com.warped.domain.model.Conversation
+import com.warped.domain.model.ConversationTranscript
 import com.warped.domain.model.GroundedSource
 import com.warped.domain.model.ProviderType
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.time.Instant
 
@@ -91,4 +93,32 @@ interface ChatRepository {
         assistantCreatedAt: Instant,
         sources: List<GroundedSource>,
     )
+
+    /**
+     * Chat export: one conversation with its messages (sources hydrated),
+     * or null when it no longer exists. Default delegates to [loadConversation].
+     */
+    suspend fun exportConversation(conversationId: Long): ConversationTranscript? =
+        loadConversation(conversationId)?.let { (conv, msgs) -> ConversationTranscript(conv, msgs) }
+
+    /** Chat backup: every conversation, most recently updated first. */
+    suspend fun exportAllConversations(): List<ConversationTranscript> =
+        observeConversations().first().mapNotNull { exportConversation(it.id) }
+
+    /**
+     * Additive restore: inserts each transcript as a NEW conversation (ids in
+     * the input are ignored, existing chats are never touched). Returns the
+     * number of conversations imported. The default is a non-transactional
+     * fallback for fakes; ChatRepositoryImpl runs one Room transaction.
+     */
+    suspend fun importConversations(transcripts: List<ConversationTranscript>): Int {
+        for (t in transcripts) {
+            val c = t.conversation
+            val id = createConversation(c.title, c.providerType, c.modelId, c.endpointId)
+            setSystemPrompt(id, c.systemPrompt)
+            if (c.webOverride != null) setWebOverride(id, c.webOverride)
+            for (m in t.messages) saveMessageWithSources(id, m, m.groundedSourceDetails)
+        }
+        return transcripts.size
+    }
 }

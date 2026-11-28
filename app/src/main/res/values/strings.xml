@@ -471,6 +471,46 @@
     <string name="storage_clear_cache_confirm">Clear the LiteRT-LM compiled cache? Models stay installed; the next load of each model will be slower while it is rebuilt.</string>
     <string name="storage_cache_cleared">Compiled cache cleared</string>
     <string name="storage_sort_by_size">Sort by size</string>
+    <string name="backup_imported_chat_title">Imported chat</string>
+    <string name="export_md_user">User</string>
+    <string name="export_md_assistant">Assistant</string>
+    <string name="export_md_system">System</string>
+    <string name="export_md_tool">Tool</string>
+    <string name="export_md_model">Model</string>
+    <string name="export_md_exported">Exported</string>
+    <plurals name="export_md_images">
+        <item quantity="one">%1$d image attached</item>
+        <item quantity="other">%1$d images attached</item>
+    </plurals>
+    <string name="cd_chat_options">Chat options</string>
+    <string name="chat_menu_share">Share as Markdown</string>
+    <string name="chat_menu_export_md">Export as Markdown</string>
+    <string name="chat_menu_export_json">Export as JSON</string>
+    <string name="chat_menu_export_json_images">Export as JSON (with images)</string>
+    <string name="export_share_chooser">Share chat</string>
+    <string name="export_done">Chat exported</string>
+    <string name="export_failed">Couldn\'t export the chat</string>
+    <string name="settings_backup_title">Back up chats</string>
+    <string name="settings_backup_desc">Save every conversation to a JSON file you choose. The file is not encrypted, so keep it somewhere safe.</string>
+    <string name="settings_backup_include_images">Include images</string>
+    <string name="settings_backup_action">Back up</string>
+    <string name="settings_restore_title">Restore chats</string>
+    <string name="settings_restore_desc">Import chats from a Warped backup or chat export. Imported chats are added; existing chats are never replaced.</string>
+    <string name="settings_restore_action">Restore</string>
+    <plurals name="backup_done">
+        <item quantity="one">Backed up %1$d chat</item>
+        <item quantity="other">Backed up %1$d chats</item>
+    </plurals>
+    <plurals name="restore_done">
+        <item quantity="one">Restored %1$d chat</item>
+        <item quantity="other">Restored %1$d chats</item>
+    </plurals>
+    <string name="backup_failed">Backup failed</string>
+    <string name="restore_failed">Couldn\'t read the backup file</string>
+    <string name="restore_error_not_backup">This file is not a Warped chat backup</string>
+    <string name="restore_error_version">This backup was made by a newer version of Warped. Update the app and try again.</string>
+    <string name="restore_error_too_large">This backup is too large to import on this device</string>
+    <string name="restore_error_malformed">The backup file is damaged or incomplete</string>
     <string name="settings_section_display">Display</string>
     <string name="settings_code_theme">Code Theme</string>
     <string name="settings_code_theme_desc">Color scheme for code blocks in chat</string>
