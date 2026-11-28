@@ -2,6 +2,7 @@ package com.warped.ui.navigation
 
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.LibraryBooks
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Explore
@@ -58,6 +59,9 @@ sealed interface Screen {
 
     @Serializable
     data object Benchmark : Screen
+
+    @Serializable
+    data object Library : Screen
 }
 
 val Screen.route: String
@@ -76,6 +80,7 @@ val Screen.route: String
         is Screen.WizardReview -> "wizard?review=$review"
         Screen.PromptLab -> "promptlab"
         Screen.Benchmark -> "benchmark"
+        Screen.Library -> "library"
     }
 
 val Screen.label: String
@@ -94,6 +99,7 @@ val Screen.label: String
         is Screen.WizardReview -> "Wizard"
         Screen.PromptLab -> "Prompt Lab"
         Screen.Benchmark -> "Benchmark"
+        Screen.Library -> "Library"
     }
 
 val Screen.icon: ImageVector
@@ -112,4 +118,5 @@ val Screen.icon: ImageVector
         is Screen.WizardReview -> Icons.Filled.Explore
         Screen.PromptLab -> Icons.Filled.Science
         Screen.Benchmark -> Icons.Filled.Science
+        Screen.Library -> Icons.AutoMirrored.Filled.LibraryBooks
     }

@@ -19,10 +19,12 @@ import com.warped.data.local.db.MIGRATION_14_15
 import com.warped.data.local.db.MIGRATION_15_16
 import com.warped.data.local.db.MIGRATION_16_17
 import com.warped.data.local.db.MIGRATION_17_18
+import com.warped.data.local.db.MIGRATION_18_19
 import com.warped.data.local.db.dao.BenchmarkResultDao
 import com.warped.data.local.db.dao.ConversationDao
 import com.warped.data.local.db.dao.DownloadCheckpointDao
 import com.warped.data.local.db.dao.GroundedSourceDao
+import com.warped.data.local.db.dao.LibraryDao
 import com.warped.data.local.db.dao.LocalModelDao
 import com.warped.data.local.db.dao.MessageDao
 import com.warped.data.local.db.dao.PresetDao
@@ -58,7 +60,7 @@ object DatabaseModule {
         val factory = SupportOpenHelperFactory(resolveDbKey(context, keystoreManager, passphrase))
         return Room.databaseBuilder(context, AppDatabase::class.java, "warped.db")
             .openHelperFactory(factory)
-            .addMigrations(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18)
+            .addMigrations(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19)
             .fallbackToDestructiveMigration(false)
             .build()
     }
@@ -146,6 +148,9 @@ object DatabaseModule {
 
     @Provides
     fun provideGroundedSourceDao(db: AppDatabase): GroundedSourceDao = db.groundedSourceDao()
+
+    @Provides
+    fun provideLibraryDao(db: AppDatabase): LibraryDao = db.libraryDao()
 
     @Provides
     @Singleton

@@ -150,4 +150,51 @@ class MigrationTest {
             }
         }
     }
+
+    // Library RAG: v18 -> v19 adds library_documents + library_chunks (CASCADE).
+    // Requires a device/emulator; the JVM static gate is LibraryMigrationTest.
+    @Test
+    fun migrate18To19_preservesChatsAndCreatesLibraryTables() {
+        val dbName = "migration-test-18-19.db"
+        helper.createDatabase(dbName, 18).apply {
+            execSQL(
+                "INSERT INTO conversations(id, title, created_at, updated_at, provider_type, endpoint_id, model_id, system_prompt) " +
+                    "VALUES (1, 'library chat', 1700000000000, 1700000001000, 'local', 0, 'm', null)"
+            )
+            execSQL(
+                "INSERT INTO messages(id, conversation_id, role, content, token_count, created_at, images, stats, reasoning) " +
+                    "VALUES (10, 1, 'user', 'hola', 1, 1700000000000, null, null, null)"
+            )
+            close()
+        }
+
+        helper.runMigrationsAndValidate(dbName, 19, true, MIGRATION_18_19).use { db ->
+            db.query("SELECT COUNT(*) FROM messages WHERE conversation_id = 1").use { cur ->
+                cur.moveToFirst()
+                assertEquals("Messages must survive migration", 1, cur.getInt(0))
+            }
+            db.query("SELECT COUNT(*) FROM library_documents").use { cur ->
+                cur.moveToFirst()
+                assertEquals("library_documents must start empty", 0, cur.getInt(0))
+            }
+            db.execSQL(
+                "INSERT INTO library_documents(id, name, source_uri, mime_type, size_bytes, char_count, chunk_count, truncated, created_at, updated_at) " +
+                    "VALUES (5, 'notas.md', null, 'text/markdown', 120, 100, 2, 0, 1, 1)"
+            )
+            db.execSQL(
+                "INSERT INTO library_chunks(document_id, ordinal, start_offset, text, terms, term_count) " +
+                    "VALUES (5, 0, 0, 'Canción uno', ' cancion uno ', 2), (5, 1, 6, 'uno dos', ' uno dos ', 2)"
+            )
+            db.query("SELECT text FROM library_chunks WHERE terms LIKE '% cancion %'").use { cur ->
+                assertTrue(cur.moveToFirst())
+                assertEquals("Canción uno", cur.getString(0))
+            }
+            db.execSQL("PRAGMA foreign_keys = ON")
+            db.execSQL("DELETE FROM library_documents WHERE id = 5")
+            db.query("SELECT COUNT(*) FROM library_chunks").use { cur ->
+                cur.moveToFirst()
+                assertEquals("Chunks must cascade with their document", 0, cur.getInt(0))
+            }
+        }
+    }
 }

@@ -941,6 +941,7 @@ fun ChatScreen(
                             maxTokens = connection.generationParameters.maxTokens,
                         )
                     }
+                    com.warped.ui.library.LibraryChatToggle() // Library RAG toggle (hidden while the library is empty)
                     // Phase 68 (VMSG-02): the draft card sends voice + caption
                     // through the same route as the input-row send (a kept clip
                     // always takes the transcode-and-send path).

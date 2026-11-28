@@ -55,6 +55,7 @@ fun SettingsScreen(
     onNavigateToWizard: () -> Unit = {},
     onNavigateToPromptLab: () -> Unit = {},
     onNavigateToBenchmark: () -> Unit = {},
+    onNavigateToLibrary: () -> Unit = {},
     onBack: () -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -94,7 +95,7 @@ fun SettingsScreen(
         snackbarHost = { SnackbarHost(snackbarHostState) }
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
-            GeneralTab(uiState, viewModel, backupState, backupViewModel, onNavigateToWizard, onNavigateToPromptLab, onNavigateToBenchmark)
+            GeneralTab(uiState, viewModel, backupState, backupViewModel, onNavigateToWizard, onNavigateToPromptLab, onNavigateToBenchmark, onNavigateToLibrary)
         }
     }
 }
@@ -112,6 +113,7 @@ private fun GeneralTab(
     onNavigateToWizard: () -> Unit,
     onNavigateToPromptLab: () -> Unit,
     onNavigateToBenchmark: () -> Unit,
+    onNavigateToLibrary: () -> Unit,
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
@@ -356,6 +358,14 @@ private fun GeneralTab(
                 onIncludeImagesChange = backupViewModel::setIncludeImages,
                 onBackup = backupViewModel::backup,
                 onRestore = backupViewModel::restore,
+            )
+        }
+        // Library RAG: local documents for offline answers.
+        item {
+            ToolCard(
+                title = stringResource(R.string.library_title),
+                description = stringResource(R.string.library_settings_desc),
+                onClick = onNavigateToLibrary,
             )
         }
         // Tools: Prompt Lab + Benchmark (built screens that had no entry point).

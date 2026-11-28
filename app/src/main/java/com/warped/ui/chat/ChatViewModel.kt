@@ -108,6 +108,8 @@ class ChatViewModel @Inject constructor(
     private val generationKeepAlive: com.warped.data.local.generation.GenerationKeepAlive? = null,
     /** Device temperature (optional: tests omit it). */
     private val thermalMonitor: com.warped.data.local.inference.ThermalMonitor? = null,
+    /** Library RAG retrieval (optional: tests omit it). */
+    private val libraryContext: com.warped.domain.rag.RetrieveContextUseCase? = null,
 ) : ViewModel() {
 
     // 48-01 (PERF-14): single-owner sub-states. Each field is written ONLY
@@ -1095,6 +1097,11 @@ class ChatViewModel @Inject constructor(
                             ),
                         )
                     }
+                }
+                // Library RAG: "Use my library" fuses top BM25 excerpts ([L1]..) + Sources rows.
+                libraryContext?.invoke(userMessage.content, state.generationParameters.contextSize, state.generationParameters.maxTokens)?.let { lib ->
+                    requestUserText = lib.fuse(requestUserText, userMessage.content)
+                    groundedSourceDetails = groundedSourceDetails + lib.sources
                 }
                 val historyMessages = _transcript.value.messages
                 // Gate on "the user text was augmented" (grounding OR a fused

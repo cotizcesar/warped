@@ -169,3 +169,42 @@ val MIGRATION_17_18 = object : Migration(17, 18) {
         db.execSQL("ALTER TABLE messages ADD COLUMN transcript TEXT")
     }
 }
+
+// Library RAG: local document library for offline retrieval. Two new tables
+// (documents + chunks, CASCADE FK, document_id index); no existing table is
+// touched, no backfill (the library starts empty). DDL mirrors the 19.json
+// exported createSql (validated by runMigrationsAndValidate and the JVM
+// static gate LibraryMigrationTest).
+val MIGRATION_18_19 = object : Migration(18, 19) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `library_documents` (" +
+                "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                "`name` TEXT NOT NULL, " +
+                "`source_uri` TEXT, " +
+                "`mime_type` TEXT, " +
+                "`size_bytes` INTEGER NOT NULL, " +
+                "`char_count` INTEGER NOT NULL, " +
+                "`chunk_count` INTEGER NOT NULL, " +
+                "`truncated` INTEGER NOT NULL, " +
+                "`created_at` INTEGER NOT NULL, " +
+                "`updated_at` INTEGER NOT NULL)"
+        )
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `library_chunks` (" +
+                "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                "`document_id` INTEGER NOT NULL, " +
+                "`ordinal` INTEGER NOT NULL, " +
+                "`start_offset` INTEGER NOT NULL, " +
+                "`text` TEXT NOT NULL, " +
+                "`terms` TEXT NOT NULL, " +
+                "`term_count` INTEGER NOT NULL, " +
+                "FOREIGN KEY(`document_id`) REFERENCES `library_documents`(`id`) " +
+                "ON UPDATE NO ACTION ON DELETE CASCADE)"
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_library_chunks_document_id` " +
+                "ON `library_chunks` (`document_id`)"
+        )
+    }
+}

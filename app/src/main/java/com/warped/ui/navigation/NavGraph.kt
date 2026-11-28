@@ -687,6 +687,9 @@ fun WarpedNavGraph() {
                     onNavigateToBenchmark = {
                         navController.navigate(Screen.Benchmark) { launchSingleTop = true }
                     },
+                    onNavigateToLibrary = {
+                        navController.navigate(Screen.Library) { launchSingleTop = true }
+                    },
                     // API-03: system back on Settings pops — same destination
                     // the drawer back-stack would resolve to.
                     onBack = { navController.popBackStack() }
@@ -737,6 +740,9 @@ fun WarpedNavGraph() {
             }
             composable<Screen.Benchmark> {
                 com.warped.ui.benchmark.BenchmarkScreen(onBack = { navController.popBackStack() })
+            }
+            composable<Screen.Library> {
+                com.warped.ui.library.LibraryScreen(onBack = { navController.popBackStack() })
             }
         }
     }

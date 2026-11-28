@@ -6,6 +6,7 @@ import com.warped.data.local.db.dao.BenchmarkResultDao
 import com.warped.data.local.db.dao.ConversationDao
 import com.warped.data.local.db.dao.DownloadCheckpointDao
 import com.warped.data.local.db.dao.GroundedSourceDao
+import com.warped.data.local.db.dao.LibraryDao
 import com.warped.data.local.db.dao.LocalModelDao
 import com.warped.data.local.db.dao.MessageDao
 import com.warped.data.local.db.dao.PresetDao
@@ -14,6 +15,8 @@ import com.warped.data.local.db.entity.BenchmarkResultEntity
 import com.warped.data.local.db.entity.ConversationEntity
 import com.warped.data.local.db.entity.DownloadCheckpointEntity
 import com.warped.data.local.db.entity.GroundedSourceEntity
+import com.warped.data.local.db.entity.LibraryChunkEntity
+import com.warped.data.local.db.entity.LibraryDocumentEntity
 import com.warped.data.local.db.entity.LocalModelEntity
 import com.warped.data.local.db.entity.MessageEntity
 import com.warped.data.local.db.entity.PresetEntity
@@ -28,9 +31,11 @@ import com.warped.data.local.db.entity.RemoteEndpointEntity
         PresetEntity::class,
         DownloadCheckpointEntity::class,
         BenchmarkResultEntity::class,
-        GroundedSourceEntity::class
+        GroundedSourceEntity::class,
+        LibraryDocumentEntity::class,
+        LibraryChunkEntity::class,
     ],
-    version = 18,
+    version = 19,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -42,4 +47,5 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun presetDao(): PresetDao
     abstract fun downloadCheckpointDao(): DownloadCheckpointDao
     abstract fun benchmarkResultDao(): BenchmarkResultDao
+    abstract fun libraryDao(): LibraryDao
 }
