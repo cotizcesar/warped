@@ -444,6 +444,8 @@
     <string name="report_reason_other">Otro</string>
     <string name="report_comment">Comentario (opcional)</string>
     <string name="report_send">Reportar</string>
+    <string name="thermal_hot">Tu teléfono está caliente: las respuestas serán más lentas. Un modelo más pequeño ayuda.</string>
+    <string name="thermal_stopped">Se detuvo la generación: el teléfono alcanzó una temperatura crítica.</string>
     <string name="settings_section_display">Pantalla</string>
     <string name="settings_code_theme">Tema de código</string>
     <string name="settings_code_theme_desc">Esquema de colores para los bloques de código en el chat</string>

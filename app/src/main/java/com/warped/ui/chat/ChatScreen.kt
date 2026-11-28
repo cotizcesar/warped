@@ -115,6 +115,7 @@ fun ChatScreen(
     val systemPrompt by viewModel.systemPrompt.collectAsStateWithLifecycle()
     var showSystemPromptDialog by remember { mutableStateOf(false) }
     var showParamsDialog by remember { mutableStateOf(false) }
+    val thermalLevel by viewModel.thermalLevel.collectAsStateWithLifecycle()
     var reportingMessage by remember { mutableStateOf<com.warped.domain.model.ChatMessage?>(null) }
     val savedPersonas by viewModel.savedPersonas.collectAsStateWithLifecycle()
     val speakingMessageId by viewModel.speakingMessageId.collectAsStateWithLifecycle()
@@ -887,6 +888,16 @@ fun ChatScreen(
                         probingModelName = connection.selectedRemoteModelId.orEmpty(),
                     )
                     TurnStatusRow(status = turnStatus)
+                    if (connection.selectedLocalModelId != null &&
+                        thermalLevel >= com.warped.data.local.inference.ThermalMonitor.Level.HOT
+                    ) {
+                        Text(
+                            stringResource(R.string.thermal_hot),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = WarpedTheme.extendedColors.warning,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp)
+                        )
+                    }
                     if (connection.selectedLocalModelId != null) {
                         ContextUsageBar(
                             messages = transcript.messages,

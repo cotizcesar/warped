@@ -106,6 +106,8 @@ class ChatViewModel @Inject constructor(
     private val speechReader: com.warped.util.SpeechReader? = null,
     /** Foreground keep-alive during generation (optional: tests omit it). */
     private val generationKeepAlive: com.warped.data.local.generation.GenerationKeepAlive? = null,
+    /** Device temperature (optional: tests omit it). */
+    private val thermalMonitor: com.warped.data.local.inference.ThermalMonitor? = null,
 ) : ViewModel() {
 
     // 48-01 (PERF-14): single-owner sub-states. Each field is written ONLY
@@ -334,6 +336,22 @@ class ChatViewModel @Inject constructor(
     }
 
     init {
+        // Thermal protection: stop a LOCAL generation when the phone reaches a
+        // critical temperature (the UI warns earlier, at HOT).
+        thermalMonitor?.let { monitor ->
+            monitor.start()
+            viewModelScope.launch(coroutineExceptionHandler) {
+                monitor.level.collect { level ->
+                    if (level == com.warped.data.local.inference.ThermalMonitor.Level.CRITICAL &&
+                        _input.value.isGenerating && activeModelSelection.localSelection.value.modelId != null
+                    ) {
+                        Timber.w("Chat: critical temperature — stopping local generation")
+                        stopGeneration()
+                        _events.tryEmit(ChatEvent.Snackbar(context.getString(R.string.thermal_stopped)))
+                    }
+                }
+            }
+        }
         // Restore persisted loaded instance ID
         activeModelSelection.activeModel.value?.instanceId?.let {
             updateConnection { state -> state.copy(loadedInstanceId = it) }
@@ -2070,6 +2088,10 @@ class ChatViewModel @Inject constructor(
     fun deletePersona(name: String) {
         viewModelScope.launch(coroutineExceptionHandler) { advancedPreferences.deletePersona(name) }
     }
+
+    /** Device thermal level (NONE when unavailable). */
+    val thermalLevel: kotlinx.coroutines.flow.StateFlow<com.warped.data.local.inference.ThermalMonitor.Level> =
+        thermalMonitor?.level ?: kotlinx.coroutines.flow.MutableStateFlow(com.warped.data.local.inference.ThermalMonitor.Level.NONE)
 
     /** Id of the message being read aloud, or null. */
     val speakingMessageId: kotlinx.coroutines.flow.StateFlow<String?> =
