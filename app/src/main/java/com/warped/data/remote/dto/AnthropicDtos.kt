@@ -42,6 +42,24 @@ data class AnthropicChatRequest(
 )
 
 /**
+ * `GET /v1/models` reply. Shape shared by the Claude API (`data[].id`,
+ * `display_name`, `has_more`, `last_id`) and LM Studio's Anthropic-compatible
+ * server (`data[].id` only); unknown keys are ignored by the provider's Json.
+ */
+@Serializable
+data class AnthropicModelListResponse(
+    val data: List<AnthropicModelData> = emptyList(),
+    @SerialName("has_more") val hasMore: Boolean = false,
+    @SerialName("last_id") val lastId: String? = null,
+)
+
+@Serializable
+data class AnthropicModelData(
+    val id: String,
+    @SerialName("display_name") val displayName: String? = null,
+)
+
+/**
  * Phase 57 (57-02): one native Anthropic tool entry. Schemas mirror the
  * 57-01 OpenAI `parameters` verbatim (single-required-string
  * `query`/`url`/`filename`, descriptions copied from the local `@Tool`

@@ -55,10 +55,7 @@
     <string name="name">Name</string>
     <string name="url">URL</string>
     <string name="model_id">Model ID</string>
-    <string name="provider_type">Provider Type</string>
     <string name="api_key">API Key</string>
-    <string name="show">Show</string>
-    <string name="hide">Hide</string>
     <string name="fetch">Fetch</string>
     <string name="select_or_type_model">Select or type model ID</string>
     <string name="back">Back</string>
@@ -306,8 +303,6 @@
 
     <!-- Endpoint form -->
     <string name="connection_type">Connection Type</string>
-    <string name="form_error_required">Name and URL are required</string>
-    <string name="form_error_required_model">Name, URL, and Model ID are required</string>
     <string name="error_unknown_short">Unknown error</string>
     <string name="endpoints_title">Endpoints</string>
 
@@ -525,6 +520,36 @@
     <string name="shortcut_new_chat_long">Start a new chat</string>
     <string name="shortcut_last_chat_short">Last chat</string>
     <string name="shortcut_last_chat_long">Open last chat</string>
+    <string name="endpoint_provider">Provider</string>
+    <string name="endpoint_provider_choose">Choose a provider</string>
+    <string name="endpoint_provider_section_cloud">Cloud providers</string>
+    <string name="endpoint_provider_section_local">Local and self-hosted</string>
+    <string name="endpoint_preset_desc_lm_studio">LM Studio on your computer or network</string>
+    <string name="endpoint_preset_desc_ollama">Ollama on your computer or network</string>
+    <string name="endpoint_preset_desc_custom">Any OpenAI-compatible server</string>
+    <string name="endpoint_get_api_key">Get API key</string>
+    <string name="endpoint_api_key_saved_hint">A key is saved. Leave empty to keep it.</string>
+    <string name="endpoint_api_key_secure_hint">Stored encrypted on this device only.</string>
+    <string name="cd_show_api_key">Show API key</string>
+    <string name="cd_hide_api_key">Hide API key</string>
+    <string name="endpoint_test_connection">Test connection</string>
+    <string name="endpoint_test_success">Connected. Models found: %1$d</string>
+    <string name="endpoint_probe_unauthorized">The server rejected the API key (HTTP %1$d). Check the key and try again.</string>
+    <string name="endpoint_probe_not_found">Not found (HTTP 404). Check the base URL.</string>
+    <string name="endpoint_probe_rate_limited">Rate limited or out of credits (HTTP 429).</string>
+    <string name="endpoint_probe_server">The provider had a server error (HTTP %1$d). Try again later.</string>
+    <string name="endpoint_probe_http">The server answered HTTP %1$d.</string>
+    <string name="endpoint_probe_network">Can\'t reach the server. Check the URL and your connection.</string>
+    <string name="endpoint_models_suggested">Couldn\'t list models: %1$s Showing suggested models.</string>
+    <string name="endpoint_error_name_required">Enter a name</string>
+    <string name="endpoint_error_url_required">Enter the server URL</string>
+    <string name="endpoint_error_url_invalid">Enter a valid URL, e.g. https://api.example.com/v1</string>
+    <string name="endpoint_error_model_required">Choose or type a model</string>
+    <string name="endpoint_error_key_required">This provider needs an API key</string>
+    <string name="endpoint_hint_kimi">Using a platform.moonshot.cn account? Change the URL to https://api.moonshot.cn/v1.</string>
+    <string name="endpoint_hint_opencode">Free OpenCode models only work in the OpenCode app. Use a paid model or OpenCode Go here.</string>
+    <string name="endpoint_hint_nvidia">Create the key on build.nvidia.com. It starts with nvapi-.</string>
+    <string name="endpoint_hint_gemini">Uses Gemini\'s OpenAI-compatible API with a Google AI Studio key.</string>
     <string name="settings_section_display">Display</string>
     <string name="settings_code_theme">Code Theme</string>
     <string name="settings_code_theme_desc">Color scheme for code blocks in chat</string>

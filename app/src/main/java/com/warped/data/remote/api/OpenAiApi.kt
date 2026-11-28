@@ -13,27 +13,33 @@ import retrofit2.http.GET
 import retrofit2.http.Headers
 import retrofit2.http.POST
 import retrofit2.http.Streaming
+import retrofit2.http.Url
 
+/**
+ * OpenAI-compatible REST surface. Every call takes an absolute [Url] built
+ * by `ApiUrls.endpoint` so bases that already carry a version path
+ * (`…/v1`, `…/v1beta/openai`) are not double-prefixed with `v1/`.
+ */
 interface OpenAiApi {
     @Streaming
-    @POST("v1/chat/completions")
+    @POST
     @Headers("Content-Type: application/json")
-    suspend fun chatCompletions(@Body request: OpenAiChatRequest): Response<ResponseBody>
+    suspend fun chatCompletions(@Url url: String, @Body request: OpenAiChatRequest): Response<ResponseBody>
 
     @Streaming
-    @POST("v1/responses")
+    @POST
     @Headers("Content-Type: application/json")
-    suspend fun responses(@Body request: OpenAiResponsesRequest): Response<ResponseBody>
+    suspend fun responses(@Url url: String, @Body request: OpenAiResponsesRequest): Response<ResponseBody>
 
-    @POST("v1/embeddings")
+    @POST
     @Headers("Content-Type: application/json")
-    suspend fun embeddings(@Body request: OpenAiEmbeddingsRequest): Response<OpenAiEmbeddingsResponse>
+    suspend fun embeddings(@Url url: String, @Body request: OpenAiEmbeddingsRequest): Response<OpenAiEmbeddingsResponse>
 
     @Streaming
-    @POST("v1/completions")
+    @POST
     @Headers("Content-Type: application/json")
-    suspend fun completions(@Body request: OpenAiCompletionsRequest): Response<ResponseBody>
+    suspend fun completions(@Url url: String, @Body request: OpenAiCompletionsRequest): Response<ResponseBody>
 
-    @GET("v1/models")
-    suspend fun listModels(): Response<OpenAiModelListResponse>
+    @GET
+    suspend fun listModels(@Url url: String): Response<OpenAiModelListResponse>
 }

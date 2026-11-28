@@ -93,7 +93,7 @@ class AnthropicProvider(
         .build()
 
     private val retrofit = Retrofit.Builder()
-        .baseUrl(baseUrl)
+        .baseUrl(ApiUrls.retrofitBase(baseUrl))
         .client(client)
         .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
         .build()
@@ -204,7 +204,7 @@ class AnthropicProvider(
     ) {
         val body = buildBody(systemMessage, messages, tools = null, request = request)
         try {
-            val response = api.chatCompletions(body)
+            val response = api.chatCompletions(ApiUrls.endpoint(baseUrl, ApiUrls.MESSAGES), body)
             if (response.isSuccessful) {
                 val responseBody = response.body()
                 if (responseBody != null) {
@@ -507,7 +507,7 @@ class AnthropicProvider(
         try {
             val jsonBody = json.encodeToString(AnthropicChatRequest.serializer(), body)
             val okHttpRequest = Request.Builder()
-                .url(baseUrl.trimEnd('/') + "/v1/messages")
+                .url(ApiUrls.endpoint(baseUrl, ApiUrls.MESSAGES))
                 .post(jsonBody.toRequestBody("application/json".toMediaType()))
                 .header("anthropic-version", "2023-06-01")
                 .build()
@@ -743,34 +743,45 @@ class AnthropicProvider(
         }
     }
 
+    /**
+     * `GET /v1/models` (Claude API, paginated via `after_id`; LM Studio's
+     * Anthropic-compatible server answers the same route with `data[].id`).
+     * Free: unlike a probe `POST /v1/messages`, it spends no tokens.
+     */
     override suspend fun listModels(): Result<List<ModelInfo>> {
-        return Result.success(emptyList()) // Anthropic doesn't have a public models list API
+        return try {
+            val url = ApiUrls.endpoint(baseUrl, ApiUrls.MODELS)
+            val out = mutableListOf<ModelInfo>()
+            var afterId: String? = null
+            var pages = 0
+            do {
+                val response = api.listModels(url, afterId = afterId)
+                if (!response.isSuccessful) return Result.failure(RemoteHttpException(response.code()))
+                val body = response.body() ?: break
+                body.data.mapTo(out) {
+                    ModelInfo(id = it.id, name = it.displayName ?: it.id, providerType = ProviderType.ANTHROPIC)
+                }
+                afterId = body.lastId
+                pages++
+            } while (body.hasMore && afterId != null && pages < MAX_MODEL_PAGES)
+            Result.success(out)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
     }
 
     override suspend fun testConnection(): Result<ConnectionStatus> {
-        return try {
-            // Quick test: send a minimal request to see if auth works
-            val testRequest = AnthropicChatRequest(
-                model = modelId,
-                maxTokens = 1,
-                messages = listOf(AnthropicMessage.text("user", "Hi")),
-                stream = false
-            )
-            val response = api.chatCompletions(testRequest)
-            if (response.isSuccessful || response.code() == 401 || response.code() == 403) {
-                // 401/403 means the endpoint is reachable but auth failed
-                Result.success(if (response.isSuccessful) ConnectionStatus.Connected else ConnectionStatus.Disconnected)
-            } else {
-                Result.success(ConnectionStatus.Disconnected)
-            }
-        } catch (e: Exception) {
-            Result.success(ConnectionStatus.Disconnected)
-        }
+        return Result.success(
+            if (listModels().isSuccess) ConnectionStatus.Connected else ConnectionStatus.Disconnected
+        )
     }
 
     companion object {
         /** `stop_reason` value signaling a complete `tool_use` round. */
         private const val TOOL_USE_STOP_REASON = "tool_use"
+
+        /** Safety cap on `GET /v1/models` pagination (1000 ids per page). */
+        private const val MAX_MODEL_PAGES = 5
 
         /** `content_block_delta` type carrying tool-input fragments. */
         private const val INPUT_JSON_DELTA_TYPE = "input_json_delta"

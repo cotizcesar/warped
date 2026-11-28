@@ -36,8 +36,9 @@ import java.util.concurrent.TimeUnit
 class CustomProvider(
     private val baseUrl: String,
     private val modelId: String,
-    private val chatPath: String = "v1/chat/completions",
-    private val modelsPath: String = "v1/models",
+    /** Operation path under the versioned root (see [ApiUrls.endpoint]). */
+    private val chatPath: String = ApiUrls.CHAT_COMPLETIONS,
+    private val modelsPath: String = ApiUrls.MODELS,
     apiKey: String? = null,
     /**
      * Phase 57 (CR-01 fix): sanitizer wired from [ProviderRouter] like
@@ -80,7 +81,7 @@ class CustomProvider(
 
     private val retrofit = Retrofit.Builder()
         .client(client)
-        .baseUrl(baseUrl)
+        .baseUrl(ApiUrls.retrofitBase(baseUrl))
         .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
         .build()
 
@@ -121,7 +122,7 @@ class CustomProvider(
                     runTurn(
                         client = client,
                         json = json,
-                        postUrl = baseUrl.trimEnd('/') + "/" + chatPath.trimStart('/'),
+                        postUrl = ApiUrls.endpoint(baseUrl, chatPath),
                         modelId = modelId,
                         baseMessages = baseMessages,
                         request = request,
@@ -200,7 +201,7 @@ class CustomProvider(
             seed = request.parameters.seed.takeIf { it != -1 },
         )
         try {
-            val response = api.chatCompletions(chatPath, body)
+            val response = api.chatCompletions(ApiUrls.endpoint(baseUrl, chatPath), body)
             if (response.isSuccessful) {
                 response.body()?.asSseFlow(json)?.collect { emit(it) }
             } else {
@@ -213,14 +214,14 @@ class CustomProvider(
 
     override suspend fun listModels(): Result<List<ModelInfo>> {
         return try {
-            val response = api.listModels(modelsPath)
+            val response = api.listModels(ApiUrls.endpoint(baseUrl, modelsPath))
             if (response.isSuccessful) {
                 val models = response.body()?.data?.map {
                     ModelInfo(id = it.id, name = it.id, providerType = ProviderType.CUSTOM)
                 } ?: emptyList()
                 Result.success(models)
             } else {
-                Result.failure(Exception("HTTP ${response.code()}"))
+                Result.failure(RemoteHttpException(response.code()))
             }
         } catch (e: Exception) {
             Result.failure(e)
@@ -229,7 +230,7 @@ class CustomProvider(
 
     override suspend fun testConnection(): Result<ConnectionStatus> {
         return try {
-            val response = api.listModels(modelsPath)
+            val response = api.listModels(ApiUrls.endpoint(baseUrl, modelsPath))
             if (response.isSuccessful) {
                 Result.success(ConnectionStatus.Connected)
             } else {

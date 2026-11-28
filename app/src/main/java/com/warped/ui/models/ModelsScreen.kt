@@ -246,6 +246,10 @@ fun ModelsScreen(
                     availableModelsData = uiState.availableEndpointModelsData,
                     isFetchingModels = uiState.isFetchingEndpointModels,
                     onFetchModels = { viewModel.fetchEndpointModels() },
+                    presetId = uiState.formPresetId,
+                    testState = uiState.formTest,
+                    onTestConnection = { viewModel.testEndpointFormConnection() },
+                    fieldError = uiState.formFieldError,
                 )
             } else if (uiState.isEditingEndpoint) {
                 EndpointForm(
@@ -263,6 +267,10 @@ fun ModelsScreen(
                     availableModelsData = uiState.availableEndpointModelsData,
                     isFetchingModels = uiState.isFetchingEndpointModels,
                     onFetchModels = { viewModel.fetchEndpointModels() },
+                    presetId = uiState.formPresetId,
+                    testState = uiState.formTest,
+                    onTestConnection = { viewModel.testEndpointFormConnection() },
+                    fieldError = uiState.formFieldError,
                 )
             } else if (uiState.models.isEmpty() && uiState.endpoints.isEmpty() && !uiState.isImporting &&
                 uiState.activeDownloads.isEmpty() && (uiState.storage?.partialCount ?: 0) == 0

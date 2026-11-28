@@ -55,10 +55,7 @@
     <string name="name">Nombre</string>
     <string name="url">URL</string>
     <string name="model_id">Model ID</string>
-    <string name="provider_type">Tipo de Provider</string>
     <string name="api_key">API Key</string>
-    <string name="show">Mostrar</string>
-    <string name="hide">Ocultar</string>
     <string name="fetch">Obtener</string>
     <string name="select_or_type_model">Selecciona o escribe el Model ID</string>
     <string name="back">Volver</string>
@@ -307,8 +304,6 @@
 
     <!-- Formulario de endpoint -->
     <string name="connection_type">Tipo de conexión</string>
-    <string name="form_error_required">Nombre y URL son obligatorios</string>
-    <string name="form_error_required_model">Nombre, URL e ID de modelo son obligatorios</string>
     <string name="error_unknown_short">Error desconocido</string>
     <string name="endpoints_title">Endpoints</string>
 
@@ -530,6 +525,36 @@
     <string name="shortcut_new_chat_long">Empezar un chat nuevo</string>
     <string name="shortcut_last_chat_short">Último chat</string>
     <string name="shortcut_last_chat_long">Abrir último chat</string>
+    <string name="endpoint_provider">Proveedor</string>
+    <string name="endpoint_provider_choose">Elige un proveedor</string>
+    <string name="endpoint_provider_section_cloud">Proveedores en la nube</string>
+    <string name="endpoint_provider_section_local">Locales y autoalojados</string>
+    <string name="endpoint_preset_desc_lm_studio">LM Studio en tu ordenador o red</string>
+    <string name="endpoint_preset_desc_ollama">Ollama en tu ordenador o red</string>
+    <string name="endpoint_preset_desc_custom">Cualquier servidor compatible con OpenAI</string>
+    <string name="endpoint_get_api_key">Obtener clave de API</string>
+    <string name="endpoint_api_key_saved_hint">Hay una clave guardada. Déjalo vacío para conservarla.</string>
+    <string name="endpoint_api_key_secure_hint">Se guarda cifrada solo en este dispositivo.</string>
+    <string name="cd_show_api_key">Mostrar clave de API</string>
+    <string name="cd_hide_api_key">Ocultar clave de API</string>
+    <string name="endpoint_test_connection">Probar conexión</string>
+    <string name="endpoint_test_success">Conectado. Modelos encontrados: %1$d</string>
+    <string name="endpoint_probe_unauthorized">El servidor rechazó la clave de API (HTTP %1$d). Revisa la clave e inténtalo de nuevo.</string>
+    <string name="endpoint_probe_not_found">No encontrado (HTTP 404). Revisa la URL base.</string>
+    <string name="endpoint_probe_rate_limited">Límite de uso alcanzado o sin créditos (HTTP 429).</string>
+    <string name="endpoint_probe_server">El proveedor tuvo un error de servidor (HTTP %1$d). Inténtalo más tarde.</string>
+    <string name="endpoint_probe_http">El servidor respondió HTTP %1$d.</string>
+    <string name="endpoint_probe_network">No se puede conectar con el servidor. Revisa la URL y tu conexión.</string>
+    <string name="endpoint_models_suggested">No se pudieron listar los modelos: %1$s Se muestran modelos sugeridos.</string>
+    <string name="endpoint_error_name_required">Escribe un nombre</string>
+    <string name="endpoint_error_url_required">Escribe la URL del servidor</string>
+    <string name="endpoint_error_url_invalid">Escribe una URL válida, p. ej. https://api.example.com/v1</string>
+    <string name="endpoint_error_model_required">Elige o escribe un modelo</string>
+    <string name="endpoint_error_key_required">Este proveedor necesita una clave de API</string>
+    <string name="endpoint_hint_kimi">¿Usas una cuenta de platform.moonshot.cn? Cambia la URL a https://api.moonshot.cn/v1.</string>
+    <string name="endpoint_hint_opencode">Los modelos gratuitos de OpenCode solo funcionan en la app de OpenCode. Aquí usa un modelo de pago u OpenCode Go.</string>
+    <string name="endpoint_hint_nvidia">Crea la clave en build.nvidia.com. Empieza por nvapi-.</string>
+    <string name="endpoint_hint_gemini">Usa la API compatible con OpenAI de Gemini con una clave de Google AI Studio.</string>
     <string name="settings_section_display">Pantalla</string>
     <string name="settings_code_theme">Tema de código</string>
     <string name="settings_code_theme_desc">Esquema de colores para los bloques de código en el chat</string>

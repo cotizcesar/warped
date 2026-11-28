@@ -49,10 +49,20 @@ class ProviderRouter @Inject constructor(
      * The `LOCAL` branch below is a mandatory exhaustive reference to the
      * deprecated legacy entry (persisted endpoints may still carry it).
      */
-    @Suppress("DEPRECATION")
     fun resolve(endpoint: Endpoint, modelId: String): LlmProvider {
         val key = apiKeyStore.getKey(endpoint.id)
         val keyStr = if (key != null && key.isNotEmpty()) String(key).also { key.fill('0') } else null
+        return resolveWithKey(endpoint, modelId, keyStr)
+    }
+
+    /**
+     * Same as [resolve] but with an explicit key (the endpoint form probes
+     * an unsaved endpoint with the key the user just typed). The key only
+     * lives on the provider's OkHttp interceptor; it is never logged.
+     */
+    @Suppress("DEPRECATION")
+    fun resolveWithKey(endpoint: Endpoint, modelId: String, apiKey: String?): LlmProvider {
+        val keyStr = apiKey?.takeIf { it.isNotBlank() }
         return when (endpoint.apiType) {
             ProviderType.OPENAI -> OpenAIProvider(
                 baseUrl = endpoint.url,

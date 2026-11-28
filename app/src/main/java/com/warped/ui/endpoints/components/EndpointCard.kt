@@ -13,7 +13,18 @@ import androidx.compose.ui.res.stringResource
 import com.warped.R
 import com.warped.domain.model.ConnectionStatus
 import com.warped.domain.model.Endpoint
+import com.warped.domain.model.ProviderPresets
 import com.warped.domain.model.displayNameRes
+
+/**
+ * Provider label for a saved endpoint: the cloud preset brand when the URL
+ * host matches one (e.g. "Google Gemini" for an OPENAI-typed endpoint on
+ * generativelanguage.googleapis.com), otherwise the protocol type name.
+ */
+@Composable
+fun endpointProviderLabel(endpoint: Endpoint): String =
+    ProviderPresets.cloudPresetFor(endpoint.apiType, endpoint.url)?.displayName
+        ?: stringResource(endpoint.apiType.displayNameRes())
 
 @Composable
 fun EndpointCard(
@@ -48,7 +59,7 @@ fun EndpointCard(
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        stringResource(endpoint.apiType.displayNameRes()),
+                        endpointProviderLabel(endpoint),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary
                     )

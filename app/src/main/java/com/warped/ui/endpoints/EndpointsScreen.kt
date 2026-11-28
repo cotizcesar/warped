@@ -39,7 +39,9 @@ fun EndpointsScreen(
             actionLabel = dismissLabel,
             duration = SnackbarDuration.Indefinite,
         )
-        if (result == SnackbarResult.ActionPerformed) viewModel.dismissForm()
+        // Dismissing the snackbar only clears the message; it must not throw
+        // away a half-filled endpoint form (fetch errors surface here too).
+        if (result == SnackbarResult.ActionPerformed) viewModel.dismissError()
     }
 
     Scaffold(
@@ -66,18 +68,28 @@ fun EndpointsScreen(
         }
     ) { padding ->
         if (uiState.isFormVisible) {
-            EndpointForm(
-                name = uiState.formName,
-                url = uiState.formUrl,
-                apiType = uiState.formApiType,
-                lmStudioMode = uiState.formLmStudioMode,
-                modelId = uiState.formModelId,
-                apiKey = uiState.formApiKey,
-                hasSavedKey = uiState.hasSavedApiKey,
-                onFieldChange = { field, value -> viewModel.updateFormField(field, value) },
-                onSave = { viewModel.saveEndpoint() },
-                onDismiss = { viewModel.dismissForm() }
-            )
+            Box(modifier = Modifier.padding(padding)) {
+                EndpointForm(
+                    name = uiState.formName,
+                    url = uiState.formUrl,
+                    apiType = uiState.formApiType,
+                    lmStudioMode = uiState.formLmStudioMode,
+                    modelId = uiState.formModelId,
+                    apiKey = uiState.formApiKey,
+                    hasSavedKey = uiState.hasSavedApiKey,
+                    onFieldChange = { field, value -> viewModel.updateFormField(field, value) },
+                    onSave = { viewModel.saveEndpoint() },
+                    onDismiss = { viewModel.dismissForm() },
+                    availableModels = uiState.availableEndpointModels,
+                    availableModelsData = uiState.availableEndpointModelsData,
+                    isFetchingModels = uiState.isFetchingEndpointModels,
+                    onFetchModels = { viewModel.fetchFormModels() },
+                    presetId = uiState.formPresetId,
+                    testState = uiState.formTest,
+                    onTestConnection = { viewModel.testFormConnection() },
+                    fieldError = uiState.formFieldError,
+                )
+            }
         } else if (uiState.endpoints.isEmpty()) {
             Box(
                 modifier = Modifier

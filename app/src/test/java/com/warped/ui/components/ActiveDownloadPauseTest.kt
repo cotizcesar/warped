@@ -70,6 +70,7 @@ class ActiveDownloadPauseTest {
             allowlist = mockk(relaxed = true),
             chatRepository = mockk(relaxed = true),
             modelStorageManager = mockk(relaxed = true),
+            endpointProbe = mockk(relaxed = true),
             context = mockk(relaxed = true),
         )
     }

@@ -14,14 +14,18 @@ import com.warped.data.local.inference.ModelImportManager
 import com.warped.data.local.storage.ModelStorageManager
 import com.warped.data.local.security.ApiKeyStore
 import com.warped.data.local.inference.InputSanitizer
-import com.warped.data.remote.provider.LMStudioProvider
+import com.warped.data.remote.provider.EndpointProbe
 import com.warped.data.repository.ModelAllowlistRepository
 import com.warped.data.remote.provider.ProviderRouter
 import com.warped.domain.model.ModelCapabilities
 import com.warped.domain.model.ActiveModelSelection
 import com.warped.domain.model.Endpoint
 import com.warped.domain.model.LocalModel
+import com.warped.domain.model.ProviderPresets
 import com.warped.domain.model.ProviderType
+import com.warped.ui.endpoints.EndpointFormActions
+import com.warped.ui.endpoints.EndpointFormLogic
+import com.warped.ui.endpoints.EndpointFormTest
 import com.warped.domain.repository.ChatRepository
 import com.warped.domain.repository.EndpointRepository
 import com.warped.domain.repository.LocalModelRepository
@@ -55,6 +59,7 @@ class ModelsViewModel @Inject constructor(
     private val allowlist: ModelAllowlistRepository,
     private val chatRepository: ChatRepository,
     private val modelStorageManager: ModelStorageManager,
+    private val endpointProbe: EndpointProbe,
     @param:ApplicationContext private val context: Context
 ) : ViewModel() {
 
@@ -286,66 +291,92 @@ class ModelsViewModel @Inject constructor(
         _uiState.update {
             it.copy(
                 isEndpointFormVisible = true,
+                formPresetId = ProviderPresets.ID_LM_STUDIO,
                 formName = "",
                 formUrl = "",
-                formApiType = "LM_STUDIO",
-                formLmStudioMode = "native",
+                formApiType = ProviderType.LM_STUDIO.name,
+                formLmStudioMode = EndpointFormLogic.MODE_NATIVE,
                 formModelId = "",
                 formApiKey = "",
-                hasSavedApiKey = false
+                hasSavedApiKey = false,
+                formFieldError = null,
+                formTest = EndpointFormTest.Idle,
+                availableEndpointModels = emptyList(),
+                availableEndpointModelsData = emptyList(),
             )
         }
     }
 
     fun dismissEndpointForm() {
-        _uiState.update { it.copy(isEndpointFormVisible = false, error = null) }
+        _uiState.update { it.copy(isEndpointFormVisible = false, formApiKey = "", error = null) }
     }
 
     fun updateEndpointField(field: String, value: String) {
         _uiState.update {
+            val cleared = it.copy(formFieldError = null, formTest = EndpointFormTest.Idle)
             when (field) {
-                "name" -> it.copy(formName = value)
-                "url" -> it.copy(formUrl = value)
-                "apiType" -> it.copy(
-                    formApiType = value,
-                    formLmStudioMode = if (value == ProviderType.LM_STUDIO.name) it.formLmStudioMode else "native"
-                )
-                "lmStudioMode" -> it.copy(formLmStudioMode = value)
-                "modelId" -> it.copy(formModelId = value)
-                "apiKey" -> it.copy(formApiKey = value)
+                "preset" -> {
+                    val preset = ProviderPresets.byId(value) ?: return@update it
+                    val f = EndpointFormLogic.applyPreset(
+                        EndpointFormLogic.Fields(
+                            it.formPresetId, it.formName, it.formUrl, it.formApiType, it.formLmStudioMode, it.formModelId,
+                        ),
+                        preset,
+                    )
+                    cleared.copy(
+                        formPresetId = f.presetId,
+                        formName = f.name,
+                        formUrl = f.url,
+                        formApiType = f.apiType,
+                        formLmStudioMode = f.lmStudioMode,
+                        formModelId = f.modelId,
+                        availableEndpointModels = emptyList(),
+                        availableEndpointModelsData = emptyList(),
+                    )
+                }
+                "name" -> cleared.copy(formName = value)
+                "url" -> cleared.copy(formUrl = value)
+                "lmStudioMode" -> cleared.copy(formLmStudioMode = value)
+                "modelId" -> cleared.copy(formModelId = value)
+                "apiKey" -> cleared.copy(formApiKey = value)
                 else -> it
             }
         }
     }
 
+    private fun validateForm(state: ModelsUiState, requireModel: Boolean): Boolean {
+        val invalid = EndpointFormLogic.validate(
+            name = state.formName,
+            url = state.formUrl,
+            modelId = state.formModelId,
+            apiKey = state.formApiKey,
+            hasSavedKey = state.hasSavedApiKey,
+            presetId = state.formPresetId,
+            requireModel = requireModel,
+        )
+        if (invalid != null) _uiState.update { it.copy(formFieldError = invalid) }
+        return invalid == null
+    }
+
     fun saveEndpoint() {
         val state = _uiState.value
-        if (state.formName.isBlank() || state.formUrl.isBlank() || state.formModelId.isBlank()) {
-            _uiState.update { it.copy(error = context.getString(R.string.form_error_required_model)) }
-            return
-        }
-        var url = state.formUrl
-        if (!url.startsWith("http://") && !url.startsWith("https://")) {
-            url = "http://$url"
-        }
-        if (!url.endsWith("/")) {
-            url = "$url/"
-        }
+        if (!validateForm(state, requireModel = true)) return
+        val url = EndpointFormLogic.normalizeUrl(state.formUrl)
         viewModelScope.launch(coroutineExceptionHandler) {
             try {
-                val resolvedApiType = resolveApiType(state.formApiType, state.formLmStudioMode)
+                val resolvedApiType = EndpointFormLogic.resolveApiType(state.formApiType, state.formLmStudioMode)
                 val savedId = endpointRepository.saveEndpoint(
                     Endpoint(
-                        name = state.formName,
+                        name = state.formName.trim(),
                         url = url,
                         apiType = resolvedApiType,
-                        modelId = state.formModelId,
+                        modelId = state.formModelId.trim(),
                     )
                 )
                 if (state.formApiKey.isNotBlank()) {
-                    apiKeyStore.storeKey(savedId, state.formApiKey.toCharArray())
+                    apiKeyStore.storeKey(savedId, state.formApiKey.trim().toCharArray())
                 }
-                _uiState.update { it.copy(isEndpointFormVisible = false, error = null) }
+                _uiState.update { it.copy(isEndpointFormVisible = false, formApiKey = "", error = null) }
             } catch (e: Exception) {
                 _uiState.update { it.copy(error = e.message) }
             }
@@ -357,30 +388,23 @@ class ModelsViewModel @Inject constructor(
             key.fill('0')
             true
         } ?: false
-        val lmMode = when (endpoint.apiType) {
-            ProviderType.LM_STUDIO -> "native"
-            ProviderType.OPENAI -> "openai"
-            ProviderType.ANTHROPIC -> "anthropic"
-            else -> "native"
-        }
-        val displayApiType = if (endpoint.apiType == ProviderType.LM_STUDIO
-            || endpoint.apiType == ProviderType.OPENAI
-            || endpoint.apiType == ProviderType.ANTHROPIC) {
-            "LM_STUDIO"
-        } else {
-            endpoint.apiType.name
-        }
+        val fields = EndpointFormLogic.fieldsForEdit(endpoint)
         _uiState.update {
             it.copy(
                 isEditingEndpoint = true,
                 editingEndpoint = endpoint,
-                formName = endpoint.name,
-                formUrl = endpoint.url,
-                formApiType = displayApiType,
-                formLmStudioMode = lmMode,
-                formModelId = endpoint.modelId.orEmpty(),
+                formPresetId = fields.presetId,
+                formName = fields.name,
+                formUrl = fields.url,
+                formApiType = fields.apiType,
+                formLmStudioMode = fields.lmStudioMode,
+                formModelId = fields.modelId,
                 formApiKey = "",
-                hasSavedApiKey = hasKey
+                hasSavedApiKey = hasKey,
+                formFieldError = null,
+                formTest = EndpointFormTest.Idle,
+                availableEndpointModels = emptyList(),
+                availableEndpointModelsData = emptyList(),
             )
         }
     }
@@ -403,30 +427,24 @@ class ModelsViewModel @Inject constructor(
 
     fun saveEndpointEdit() {
         val state = _uiState.value
-        if (state.formName.isBlank() || state.formUrl.isBlank()) return
-        var url = state.formUrl
-        if (!url.startsWith("http://") && !url.startsWith("https://")) {
-            url = "http://$url"
-        }
-        if (!url.endsWith("/")) {
-            url = "$url/"
-        }
+        if (!validateForm(state, requireModel = false)) return
+        val url = EndpointFormLogic.normalizeUrl(state.formUrl)
         viewModelScope.launch(coroutineExceptionHandler) {
             try {
-                val resolvedApiType = resolveApiType(state.formApiType, state.formLmStudioMode)
+                val resolvedApiType = EndpointFormLogic.resolveApiType(state.formApiType, state.formLmStudioMode)
                 val endpoint = Endpoint(
                     id = state.editingEndpoint?.id ?: 0,
-                    name = state.formName,
+                    name = state.formName.trim(),
                     url = url,
                     apiType = resolvedApiType,
-                    modelId = state.formModelId.ifBlank { null },
+                    modelId = state.formModelId.trim().ifBlank { null },
                     isActive = state.editingEndpoint?.isActive ?: false
                 )
                 val savedId = endpointRepository.saveEndpoint(endpoint)
                 if (state.formApiKey.isNotBlank()) {
-                    apiKeyStore.storeKey(savedId, state.formApiKey.toCharArray())
+                    apiKeyStore.storeKey(savedId, state.formApiKey.trim().toCharArray())
                 }
-                _uiState.update { it.copy(isEditingEndpoint = false, error = null) }
+                _uiState.update { it.copy(isEditingEndpoint = false, formApiKey = "", error = null) }
             } catch (e: Exception) {
                 _uiState.update { it.copy(error = e.message) }
             }
@@ -434,7 +452,7 @@ class ModelsViewModel @Inject constructor(
     }
 
     fun cancelEndpointEdit() {
-        _uiState.update { it.copy(isEditingEndpoint = false, error = null) }
+        _uiState.update { it.copy(isEditingEndpoint = false, formApiKey = "", error = null) }
     }
 
     fun useEndpoint(endpoint: Endpoint) {
@@ -482,39 +500,36 @@ class ModelsViewModel @Inject constructor(
 
     fun fetchEndpointModels() {
         val state = _uiState.value
-        var url = state.formUrl.ifBlank { return }
-        if (!url.startsWith("http://") && !url.startsWith("https://")) {
-            url = "http://$url"
+        if (state.formUrl.isBlank()) {
+            _uiState.update { it.copy(formFieldError = EndpointFormLogic.Error.URL_REQUIRED) }
+            return
         }
-        if (!url.endsWith("/")) {
-            url = "$url/"
-        }
-        val apiType = try { ProviderType.valueOf(state.formApiType) } catch (_: IllegalArgumentException) { ProviderType.CUSTOM }
-        val tempEndpoint = Endpoint(id = 0, name = "temp", url = url, apiType = apiType, modelId = "fetch")
         viewModelScope.launch(coroutineExceptionHandler) {
             _uiState.update { it.copy(isFetchingEndpointModels = true, availableEndpointModels = emptyList(), availableEndpointModelsData = emptyList()) }
-            try {
-                val provider = if (apiType == ProviderType.ANTHROPIC) {
-                    LMStudioProvider(baseUrl = url, modelId = "fetch", inputSanitizer = inputSanitizer)
-                } else {
-                    providerRouter.resolve(tempEndpoint, "fetch")
-                }
-                val result = provider.listModels()
-                result.onSuccess { models ->
-                    val lmData = com.warped.data.repository.LmStudioModelCache.lastData
-                    _uiState.update {
-                        it.copy(
-                            availableEndpointModels = models.map { m -> m.id },
-                            availableEndpointModelsData = lmData,
-                            isFetchingEndpointModels = false
-                        )
-                    }
-                }.onFailure { e ->
-                    _uiState.update { it.copy(isFetchingEndpointModels = false, error = "Failed to fetch: ${e.message}") }
-                }
-            } catch (e: Exception) {
-                _uiState.update { it.copy(isFetchingEndpointModels = false, error = e.message) }
+            val result = EndpointFormActions.fetchModels(
+                endpointProbe, context, state.formPresetId, state.formUrl, state.formApiType,
+                state.formApiKey, state.editingEndpoint?.id,
+            )
+            _uiState.update {
+                it.copy(
+                    availableEndpointModels = result.models,
+                    availableEndpointModelsData = result.modelsData,
+                    isFetchingEndpointModels = false,
+                    error = result.error,
+                )
             }
+        }
+    }
+
+    /** Form "Test connection" with the typed (or saved) key. */
+    fun testEndpointFormConnection() {
+        val state = _uiState.value
+        viewModelScope.launch(coroutineExceptionHandler) {
+            _uiState.update { it.copy(formTest = EndpointFormTest.Running) }
+            val result = EndpointFormActions.testConnection(
+                endpointProbe, state.formUrl, state.formApiType, state.formApiKey, state.editingEndpoint?.id,
+            )
+            _uiState.update { it.copy(formTest = result) }
         }
     }
 
@@ -572,16 +587,5 @@ class ModelsViewModel @Inject constructor(
 
     fun clearError() {
         _uiState.update { it.copy(error = null) }
-    }
-
-    private fun resolveApiType(formApiType: String, lmStudioMode: String): ProviderType {
-        if (formApiType == ProviderType.LM_STUDIO.name) {
-            return when (lmStudioMode) {
-                "openai" -> ProviderType.OPENAI
-                "anthropic" -> ProviderType.ANTHROPIC
-                else -> ProviderType.LM_STUDIO
-            }
-        }
-        return try { ProviderType.valueOf(formApiType) } catch (_: IllegalArgumentException) { ProviderType.CUSTOM }
     }
 }

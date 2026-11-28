@@ -109,7 +109,11 @@ fun UnifiedSelectorScreen(
                     availableModels = uiState.availableEndpointModels,
                     availableModelsData = uiState.availableEndpointModelsData,
                     isFetchingModels = uiState.isFetchingEndpointModels,
-                    onFetchModels = { viewModel.fetchEndpointModels() }
+                    onFetchModels = { viewModel.fetchEndpointModels() },
+                    presetId = uiState.formPresetId,
+                    testState = uiState.formTest,
+                    onTestConnection = { viewModel.testEndpointFormConnection() },
+                    fieldError = uiState.formFieldError,
                 )
             }
         } else {

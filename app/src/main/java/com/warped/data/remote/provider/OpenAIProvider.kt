@@ -99,7 +99,7 @@ class OpenAIProvider(
 
     private val retrofit = Retrofit.Builder()
         .client(client)
-        .baseUrl(baseUrl)
+        .baseUrl(ApiUrls.retrofitBase(baseUrl))
         .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
         .build()
 
@@ -464,7 +464,7 @@ class OpenAIProvider(
         try {
             val jsonBody = json.encodeToString(OpenAiChatRequest.serializer(), body)
             val okHttpRequest = Request.Builder()
-                .url(baseUrl.trimEnd('/') + "/v1/chat/completions")
+                .url(ApiUrls.endpoint(baseUrl, ApiUrls.CHAT_COMPLETIONS))
                 .post(jsonBody.toRequestBody("application/json".toMediaType()))
                 .build()
             call = client.newCall(okHttpRequest)
@@ -653,7 +653,7 @@ class OpenAIProvider(
             maxOutputTokens = params.maxTokens.takeIf { it > 0 }
         )
         try {
-            val response = api.responses(body)
+            val response = api.responses(ApiUrls.endpoint(baseUrl, ApiUrls.RESPONSES), body)
             if (response.isSuccessful) {
                 response.body()?.asResponsesSseFlow(json)?.collect { emit(it) }
             } else {
@@ -674,7 +674,7 @@ class OpenAIProvider(
             maxTokens = params.maxTokens.takeIf { it > 0 }
         )
         try {
-            val response = api.completions(body)
+            val response = api.completions(ApiUrls.endpoint(baseUrl, ApiUrls.COMPLETIONS), body)
             if (response.isSuccessful) {
                 response.body()?.asCompletionsSseFlow(json)?.collect { emit(it) }
             } else {
@@ -688,7 +688,7 @@ class OpenAIProvider(
     suspend fun embed(input: List<String>): Result<List<List<Float>>> {
         return try {
             val body = OpenAiEmbeddingsRequest(model = modelId, input = input)
-            val response = api.embeddings(body)
+            val response = api.embeddings(ApiUrls.endpoint(baseUrl, ApiUrls.EMBEDDINGS), body)
             if (response.isSuccessful) {
                 val embeddings = response.body()?.data?.map { it.embedding } ?: emptyList()
                 Result.success(embeddings)
@@ -702,14 +702,15 @@ class OpenAIProvider(
 
     override suspend fun listModels(): Result<List<ModelInfo>> {
         return try {
-            val response = api.listModels()
+            val response = api.listModels(ApiUrls.endpoint(baseUrl, ApiUrls.MODELS))
             if (response.isSuccessful) {
                 val models = response.body()?.data?.map {
-                    ModelInfo(id = it.id, name = it.id, providerType = ProviderType.OPENAI)
+                    val id = com.warped.domain.model.ProviderPresets.normalizeListedModelId(baseUrl, it.id)
+                    ModelInfo(id = id, name = id, providerType = ProviderType.OPENAI)
                 } ?: emptyList()
                 Result.success(models)
             } else {
-                Result.failure(Exception("HTTP ${response.code()}"))
+                Result.failure(RemoteHttpException(response.code()))
             }
         } catch (e: Exception) {
             Result.failure(e)
@@ -718,7 +719,7 @@ class OpenAIProvider(
 
     override suspend fun testConnection(): Result<ConnectionStatus> {
         return try {
-            val response = api.listModels()
+            val response = api.listModels(ApiUrls.endpoint(baseUrl, ApiUrls.MODELS))
             if (response.isSuccessful) {
                 Result.success(ConnectionStatus.Connected)
             } else {
