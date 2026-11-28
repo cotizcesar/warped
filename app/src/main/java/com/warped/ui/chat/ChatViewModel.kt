@@ -61,6 +61,9 @@ import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 
+/** Marks the SD prompt inside a generated-image answer (regenerate reads it). */
+private const val IMAGE_PROMPT_PREFIX = "Prompt: "
+
 @HiltViewModel
 class ChatViewModel @Inject constructor(
     private val chatRepository: ChatRepository,
@@ -2030,8 +2033,18 @@ class ChatViewModel @Inject constructor(
         if (lastUserIndex < 0) return
         val userText = messages[lastUserIndex].content
         if (userText.isBlank()) return
+        // A generated image answer regenerates as an image (new seed), not as text.
+        val last = messages.lastOrNull()
+        val imagePrompt = last?.takeIf { it.role == Role.ASSISTANT && it.imageUris.isNotEmpty() }
+            ?.content?.lineSequence()?.firstOrNull { it.startsWith(IMAGE_PROMPT_PREFIX) }
+            ?.removePrefix(IMAGE_PROMPT_PREFIX)?.trim()
         truncateFrom(lastUserIndex)
-        sendMessage(userText)
+        if (imagePrompt != null && imageEngine != null) {
+            val title = last.content.substringBefore("\n").substringAfter(": ", "").ifBlank { null }
+            generateImageInChat(imagePrompt, displayText = userText, captionTitle = title)
+        } else {
+            sendMessage(userText)
+        }
     }
 
     /**
@@ -2188,7 +2201,8 @@ class ChatViewModel @Inject constructor(
         _imageView.value = com.warped.data.local.imagegen.ImageProgressEstimator.View(0f, com.warped.data.local.imagegen.ImageProgressEstimator.Stage.PREPARE)
         updateInputTextExternal { it.copy(inputText = "", isGenerating = true, toolCallActive = null) }
         generationJob?.cancel()
-        generationJob = viewModelScope.launch(coroutineExceptionHandler) {
+        // Engine scope, not viewModelScope: backing out mid-image must not lose it.
+        generationJob = engine.scope.launch(Dispatchers.Main.immediate + coroutineExceptionHandler) {
             var stepAt = System.currentTimeMillis()
             var decodeStartedAt = 0L
             val progressJob = launch {
@@ -2222,7 +2236,8 @@ class ChatViewModel @Inject constructor(
                 val dataUrl = kotlinx.coroutines.withContext(Dispatchers.IO) { generatedImageDataUrl(file) }
                 val answer = ChatMessage(
                     role = Role.ASSISTANT,
-                    content = context.getString(R.string.image_generated_caption, captionTitle ?: prompt),
+                    content = context.getString(R.string.image_generated_caption, captionTitle ?: prompt) +
+                        "\n\n" + IMAGE_PROMPT_PREFIX + prompt,
                     imageUris = listOf(dataUrl),
                     stats = "${com.warped.data.local.imagegen.ImageBundles.SD_TURBO.displayName} · seed $seed · " +
                         String.format(java.util.Locale.US, "%.1f s", elapsed / 1000.0),
@@ -3014,10 +3029,13 @@ class ChatViewModel @Inject constructor(
                     _voiceAmplitude.value = 0
                     return@launch
                 }
-                _isVoiceRecording.value = true
+                // Reset the card BEFORE publishing "recording": a stop racing
+                // right after the flip keeps a clip, and a late reset here
+                // used to wipe it (lost draft; VoiceDraftGuardTest flake).
                 _voiceElapsedSec.value = 0
                 _voiceAmplitude.value = 0
                 _hasVoiceClip.value = false
+                _isVoiceRecording.value = true
                 // Phase 69 Plan 02 (VMSG-07): parallel transcript STT starts
                 // only once the recorder accepted the session (strictly
                 // after stopDictation above). Best-effort: start failure

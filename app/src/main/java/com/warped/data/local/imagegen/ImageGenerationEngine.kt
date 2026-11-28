@@ -39,6 +39,12 @@ class ImageGenerationEngine @Inject constructor(
     private val keepAlive: GenerationKeepAlive,
     private val thermal: ThermalMonitor,
 ) {
+    /**
+     * Outlives any screen: an image started in a chat finishes and is saved
+     * even if the user backs out (Stop still cancels it via [cancel]).
+     */
+    val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
+
     sealed interface State {
         data object Idle : State
         data class Running(val progress: ImageGenProgress?) : State
