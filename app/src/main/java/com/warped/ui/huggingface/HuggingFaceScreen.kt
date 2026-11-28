@@ -32,14 +32,18 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -60,7 +64,8 @@ import com.warped.ui.components.WarpedAlertDialog
 import com.warped.ui.components.formatFileSize
 
 /**
- * Phase 49 (DEL-05): static model catalog.
+ * Phase 49 (DEL-05): static model catalog, plus an opt-in "Search Hugging
+ * Face" tab ([HfSearchContent]) for uncurated LiteRT-LM repos.
  *
  * One card per `model_allowlist.json` catalog entry — no text field, no
  * timed query, no gated-model branch, no external link. Downloads reuse the
@@ -73,6 +78,8 @@ fun HuggingFaceScreen(
     viewModel: CatalogViewModel = hiltViewModel(),
     onNavigateToModels: () -> Unit = {},
 ) {
+    // Curated catalog stays the default tab; search is opt-in.
+    var selectedTab by rememberSaveable { mutableIntStateOf(TAB_CATALOG) }
     val downloadStates by viewModel.downloadStates.collectAsStateWithLifecycle()
     val downloadedFileNames by viewModel.downloadedFileNames.collectAsStateWithLifecycle()
 
@@ -104,13 +111,29 @@ fun HuggingFaceScreen(
             )
         }
     ) { padding ->
-        if (viewModel.models.isEmpty()) {
+        Column(modifier = Modifier.fillMaxSize().padding(padding)) {
+        PrimaryTabRow(selectedTabIndex = selectedTab) {
+            Tab(
+                selected = selectedTab == TAB_CATALOG,
+                onClick = { selectedTab = TAB_CATALOG },
+                text = { Text(stringResource(R.string.hf_tab_catalog)) },
+            )
+            Tab(
+                selected = selectedTab == TAB_SEARCH,
+                onClick = { selectedTab = TAB_SEARCH },
+                text = { Text(stringResource(R.string.hf_tab_search), maxLines = 1) },
+            )
+        }
+        if (selectedTab == TAB_SEARCH) {
+            // Created on first open of the tab (scoped to this back-stack
+            // entry), so plain catalog visits never hit the network.
+            HfSearchContent(viewModel = hiltViewModel<HfSearchViewModel>())
+        } else if (viewModel.models.isEmpty()) {
             // Zero entries means the bundled asset failed to load (it always
             // ships at least 1 entry) — render the load-failure copy, no skeleton.
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(padding)
                     .padding(horizontal = 16.dp),
                 contentAlignment = Alignment.Center
             ) {
@@ -148,7 +171,6 @@ fun HuggingFaceScreen(
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(padding)
                     .padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 12.dp)
@@ -206,8 +228,12 @@ fun HuggingFaceScreen(
                 }
             }
         }
+        } // end Column (tabs)
     }
 }
+
+private const val TAB_CATALOG = 0
+private const val TAB_SEARCH = 1
 
 @Composable
 private fun CatalogSectionHeader(title: String, count: Int) {

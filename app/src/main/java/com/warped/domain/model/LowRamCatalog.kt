@@ -23,9 +23,15 @@ object LowRamCatalog {
         return if (min != null) {
             min <= deviceClassGb
         } else {
-            model.sizeInBytes <= (deviceTotalGb * 0.35f * 1024 * 1024 * 1024).toLong()
+            fitsBySize(model.sizeInBytes, deviceTotalGb)
         }
     }
+
+    /** Size-only heuristic: a file up to 35% of total RAM loads comfortably. */
+    fun fitsBySize(sizeBytes: Long, deviceTotalGb: Float): Boolean =
+        sizeBytes <= (deviceTotalGb * COMFORT_FRACTION * 1024 * 1024 * 1024).toLong()
+
+    private const val COMFORT_FRACTION = 0.35f
 
     /**
      * Recommended list for this device: curated picks that fit; on low-RAM
