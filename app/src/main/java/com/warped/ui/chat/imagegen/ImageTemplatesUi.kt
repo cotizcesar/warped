@@ -250,7 +250,6 @@ private fun TemplateDetail(template: ImageTemplate, onBack: () -> Unit, onTry: (
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ImageWizardCard(state: ImageWizard.State, wizard: ImageWizard, modifier: Modifier = Modifier) {
-    val q = state.question
     Card(
         modifier = modifier.fillMaxWidth().padding(horizontal = 12.dp),
         shape = MaterialTheme.shapes.extraLarge,
@@ -268,7 +267,9 @@ fun ImageWizardCard(state: ImageWizard.State, wizard: ImageWizard, modifier: Mod
                 Spacer(Modifier.weight(1f))
                 IconButton(onClick = wizard::close) { Icon(Icons.Filled.Close, stringResource(R.string.cd_close)) }
             }
-            AnimatedContent(targetState = state.step, label = "wizardStep") { _ ->
+            AnimatedContent(targetState = state.step, label = "wizardStep") { step ->
+                // Each animated slot renders ITS question (outgoing keeps the old text).
+                val q = state.template.questions[step]
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(q.text.get(), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     if (q.options.isNotEmpty()) {
