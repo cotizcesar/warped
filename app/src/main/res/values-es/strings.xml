@@ -521,6 +521,15 @@
     <string name="status_loading">cargando</string>
     <string name="status_not_connected">sin conexión</string>
     <string name="status_no_model">sin modelo seleccionado</string>
+    <!-- Acceso rápido: widget de inicio, ajuste rápido, accesos directos -->
+    <string name="widget_ask_warped">Preguntar a Warped</string>
+    <string name="widget_description">Empieza un chat nuevo o vuelve al último</string>
+    <string name="widget_last_chat">Abrir último chat</string>
+    <string name="tile_new_chat_subtitle">Nuevo chat</string>
+    <string name="shortcut_new_chat_short">Nuevo chat</string>
+    <string name="shortcut_new_chat_long">Empezar un chat nuevo</string>
+    <string name="shortcut_last_chat_short">Último chat</string>
+    <string name="shortcut_last_chat_long">Abrir último chat</string>
     <string name="settings_section_display">Pantalla</string>
     <string name="settings_code_theme">Tema de código</string>
     <string name="settings_code_theme_desc">Esquema de colores para los bloques de código en el chat</string>

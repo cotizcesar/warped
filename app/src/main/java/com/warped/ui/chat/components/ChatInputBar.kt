@@ -43,6 +43,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.runtime.saveable.rememberSaveable
+import kotlinx.coroutines.flow.first
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.semantics
@@ -611,6 +615,27 @@ fun ChatInputBar(
             // or manual keyboard dismissal (none of those flip expanded).
             // Skips the initial composition so entering a chat never pops
             // the keyboard uninvited.
+            // Quick access (widget / tile / shortcut → new chat): focus the
+            // field and raise the keyboard ONCE, as soon as the input
+            // unlocks (a fresh chat opens the model picker first) and the
+            // window regains focus from that sheet. Saveable so rotation or
+            // process restore never re-pops it.
+            val autoFocusRequested = LocalInputAutoFocus.current
+            var autoFocusDone by rememberSaveable { mutableStateOf(false) }
+            val windowInfo = LocalWindowInfo.current
+            val keyboardController = LocalSoftwareKeyboardController.current
+            LaunchedEffect(autoFocusRequested, inputLocked) {
+                if (!autoFocusRequested || autoFocusDone || inputLocked) return@LaunchedEffect
+                snapshotFlow { windowInfo.isWindowFocused }.first { it }
+                withFrameNanos { }
+                try {
+                    focusRequester.requestFocus()
+                    keyboardController?.show()
+                    autoFocusDone = true
+                } catch (_: IllegalStateException) {
+                    // Field not attached yet (recording row shown) — skip.
+                }
+            }
             var expandEffectArmed by remember { mutableStateOf(false) }
             LaunchedEffect(expandedInput) {
                 if (!expandEffectArmed) {

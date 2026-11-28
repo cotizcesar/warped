@@ -56,6 +56,9 @@ import com.warped.ui.components.WarpedAlertDialog
 import com.warped.data.local.preferences.WizardPreferences
 import com.warped.domain.repository.ChatRepository
 import com.warped.ui.chat.ChatScreen
+import com.warped.ui.chat.components.LocalInputAutoFocus
+import com.warped.util.QuickAccessDestination
+import com.warped.util.QuickAccessRouter
 import com.warped.ui.help.HelpScreen
 import com.warped.ui.huggingface.HuggingFaceScreen
 import com.warped.ui.models.ModelsScreen
@@ -183,6 +186,38 @@ fun WarpedNavGraph() {
         ) {
             navController.navigate(Screen.Wizard) {
                 popUpTo(Screen.Chat) { inclusive = true }
+            }
+        }
+    }
+
+    // Widget / Quick Settings tile / app shortcut requests (offered by
+    // MainActivity). Held until the wizard is done so first-run setup is
+    // never skipped; consumed exactly once per tap.
+    val quickAccessRequest by entryPoint.quickAccessInbox().pending.collectAsStateWithLifecycle()
+    LaunchedEffect(quickAccessRequest, isWizardComplete) {
+        val request = quickAccessRequest ?: return@LaunchedEffect
+        if (isWizardComplete != true) return@LaunchedEffect
+        val destination = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            QuickAccessRouter.resolve(
+                action = request.action,
+                lastConversationId = { activeModelSelection.getLastConversation() },
+                conversationExists = { chatRepository.getConversationTitle(it) != null },
+            )
+        }
+        entryPoint.quickAccessInbox().consume(request)
+        drawerState.snapTo(DrawerValue.Closed)
+        when (destination) {
+            QuickAccessDestination.NewChat -> {
+                activeConversationId = null
+                navController.navigate(Screen.NewChat(newChat = true, focusInput = true)) {
+                    popUpTo(Screen.Chat) { inclusive = true }
+                }
+            }
+            is QuickAccessDestination.Conversation -> {
+                activeConversationId = destination.id
+                navController.navigate(Screen.ChatDetail(destination.id)) {
+                    popUpTo(Screen.Chat) { inclusive = true }
+                }
             }
         }
     }
@@ -534,30 +569,33 @@ fun WarpedNavGraph() {
                     onNavigateToHelp = navigateToHelp
                 )
             }
-            composable<Screen.NewChat> {
-                ChatScreen(
-                    newChat = true,
-                    onOpenDrawer = { scope.launch { drawerState.open() } },
-                    onNavigateToSelector = {
-                        navController.navigate(Screen.Selector) {
-                            popUpTo(Screen.Selector) { inclusive = true }
-                            launchSingleTop = true
-                        }
-                    },
-                    onNavigateToCatalog = {
-                        navController.navigate(Screen.HuggingFace) {
-                            launchSingleTop = true
-                        }
-                    },
-                    onNavigateToEndpoints = {
-                        // 2026-10-04: the unified Models & Endpoints view
-                        // hosts the "Connect to an API" endpoint form.
-                        navController.navigate(Screen.Selector) {
-                            launchSingleTop = true
-                        }
-                    },
-                    onNavigateToHelp = navigateToHelp
-                )
+            composable<Screen.NewChat> { backStackEntry ->
+                val args = backStackEntry.toRoute<Screen.NewChat>()
+                CompositionLocalProvider(LocalInputAutoFocus provides args.focusInput) {
+                    ChatScreen(
+                        newChat = true,
+                        onOpenDrawer = { scope.launch { drawerState.open() } },
+                        onNavigateToSelector = {
+                            navController.navigate(Screen.Selector) {
+                                popUpTo(Screen.Selector) { inclusive = true }
+                                launchSingleTop = true
+                            }
+                        },
+                        onNavigateToCatalog = {
+                            navController.navigate(Screen.HuggingFace) {
+                                launchSingleTop = true
+                            }
+                        },
+                        onNavigateToEndpoints = {
+                            // 2026-10-04: the unified Models & Endpoints view
+                            // hosts the "Connect to an API" endpoint form.
+                            navController.navigate(Screen.Selector) {
+                                launchSingleTop = true
+                            }
+                        },
+                        onNavigateToHelp = navigateToHelp
+                    )
+                }
             }
             composable<Screen.ChatDetail> { backStackEntry ->
                 val args = backStackEntry.toRoute<Screen.ChatDetail>()
@@ -724,6 +762,7 @@ interface ChatRepoEntryPoint {
     fun engineManager(): com.warped.data.local.inference.EngineManager
     fun wizardPreferences(): WizardPreferences
     fun chatBackupManager(): ChatBackupManager
+    fun quickAccessInbox(): com.warped.util.QuickAccessInbox
 }
 
 /** Share-sheet text cap: EXTRA_TEXT rides a Binder transaction (~1 MB limit). */

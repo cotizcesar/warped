@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Static app shortcuts (long-press the launcher icon). The intents use the
+     explicit quick-access contract in com.warped.util.QuickAccessIntents;
+     targetPackage is the applicationId (no build-type suffix). -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_new_chat"
+        android:shortcutId="new_chat"
+        android:shortcutLongLabel="@string/shortcut_new_chat_long"
+        android:shortcutShortLabel="@string/shortcut_new_chat_short">
+        <intent
+            android:action="com.warped.action.NEW_CHAT"
+            android:targetClass="com.warped.MainActivity"
+            android:targetPackage="com.warped.app" />
+    </shortcut>
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_last_chat"
+        android:shortcutId="last_chat"
+        android:shortcutLongLabel="@string/shortcut_last_chat_long"
+        android:shortcutShortLabel="@string/shortcut_last_chat_short">
+        <intent
+            android:action="com.warped.action.OPEN_LAST_CHAT"
+            android:targetClass="com.warped.MainActivity"
+            android:targetPackage="com.warped.app" />
+    </shortcut>
+</shortcuts>

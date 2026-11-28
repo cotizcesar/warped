@@ -20,7 +20,11 @@ sealed interface Screen {
     data class ChatDetail(val conversationId: Long) : Screen
 
     @Serializable
-    data class NewChat(val newChat: Boolean = true) : Screen
+    data class NewChat(
+        val newChat: Boolean = true,
+        /** Quick access (widget / tile / shortcut): focus the input once it unlocks. */
+        val focusInput: Boolean = false,
+    ) : Screen
 
     @Serializable
     data object Selector : Screen

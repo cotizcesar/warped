@@ -64,7 +64,36 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
             </intent-filter>
+            <!-- Static app shortcuts: New chat / Last chat (quick access) -->
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity>
+
+        <!-- Quick access: "Ask Warped" home-screen widget (Jetpack Glance) -->
+        <receiver
+            android:name=".quickaccess.AskWarpedWidgetReceiver"
+            android:exported="true"
+            android:label="@string/widget_ask_warped">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/ask_warped_widget_info" />
+        </receiver>
+
+        <!-- Quick access: Quick Settings tile that opens a new chat -->
+        <service
+            android:name=".quickaccess.NewChatTileService"
+            android:exported="true"
+            android:icon="@drawable/add_24"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
 
         <!-- Keeps a chat answer generating while the app is backgrounded (~3 min, no extra permission) -->
         <service

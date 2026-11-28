@@ -21,6 +21,7 @@ import javax.inject.Inject
 class MainActivity : ComponentActivity() {
     @Inject lateinit var advancedPreferences: AdvancedPreferences
     @Inject lateinit var sharedTextInbox: com.warped.util.SharedTextInbox
+    @Inject lateinit var quickAccessInbox: com.warped.util.QuickAccessInbox
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // No splashscreen-compat (removed 3.1.1): core-splashscreen calls
@@ -32,6 +33,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         requestNotificationPermissionIfNeeded()
         handleSharedText(intent)
+        handleQuickAccess(intent, restored = savedInstanceState != null)
         enableEdgeToEdge()
         setContent {
             // Initial values match the historical default (dark, brand palette)
@@ -49,6 +51,12 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         handleSharedText(intent)
+        handleQuickAccess(intent, restored = false)
+    }
+
+    /** Widget / Quick Settings tile / app shortcut → new chat or last chat. */
+    private fun handleQuickAccess(intent: android.content.Intent?, restored: Boolean) {
+        quickAccessInbox.offer(com.warped.util.QuickAccessIntents.parse(intent, restored))
     }
 
     /** Text shared from another app (share sheet or text-selection menu) → chat draft. */

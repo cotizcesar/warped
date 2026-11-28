@@ -516,6 +516,15 @@
     <string name="status_loading">loading</string>
     <string name="status_not_connected">not connected</string>
     <string name="status_no_model">no model selected</string>
+    <!-- Quick access: home-screen widget, Quick Settings tile, app shortcuts -->
+    <string name="widget_ask_warped">Ask Warped</string>
+    <string name="widget_description">Start a new chat or jump back into your last one</string>
+    <string name="widget_last_chat">Open last chat</string>
+    <string name="tile_new_chat_subtitle">New chat</string>
+    <string name="shortcut_new_chat_short">New chat</string>
+    <string name="shortcut_new_chat_long">Start a new chat</string>
+    <string name="shortcut_last_chat_short">Last chat</string>
+    <string name="shortcut_last_chat_long">Open last chat</string>
     <string name="settings_section_display">Display</string>
     <string name="settings_code_theme">Code Theme</string>
     <string name="settings_code_theme_desc">Color scheme for code blocks in chat</string>

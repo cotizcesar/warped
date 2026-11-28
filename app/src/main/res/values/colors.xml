@@ -2,4 +2,6 @@
 <resources>
     <color name="ic_launcher_background">#FF1F1F1E</color>
     <color name="window_background">#FF1F1F1E</color>
+    <!-- Light disc behind the black Material Symbols glyph in app-shortcut icons -->
+    <color name="shortcut_icon_background">#FFF5F1EF</color>
 </resources>

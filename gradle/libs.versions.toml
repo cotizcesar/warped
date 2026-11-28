@@ -25,6 +25,10 @@ datastore = "1.2.1"
 # verified latest stable 2.0.2 via Google Maven metadata 2026-10-02.
 play-review = "2.0.2"
 workmanager = "2.12.0"
+# Quick access (home-screen widget): Jetpack Glance. 1.2.0 = latest stable on
+# Google Maven (1.3.0-alpha02 is pre-release); AAR minCompileSdk 35 (appwidget)
+# / 34 (material3), so it compiles on compileSdk 36. Verified 2026-11-27.
+glance = "1.2.0"
 security-crypto = "1.1.0"  # latest stable
 profileinstaller = "1.4.1"  # PERF-16: Maven-confirmed latest stable 2026-09-28 (androidx.profileinstaller)
 baselineprofile = "1.5.0"  # PERF-16: tracks benchmark 1.5.0 (androidx.benchmark:benchmark-baseline-profile-gradle-plugin; Maven-confirmed latest stable 2026-09-28; 1.3.3 plugin cannot apply under AGP 9 — legacy AppExtension API removed)
@@ -119,6 +123,10 @@ coil3-test = { group = "io.coil-kt.coil3", name = "coil-test", version.ref = "co
 
 # WorkManager
 work-runtime-ktx = { group = "androidx.work", name = "work-runtime-ktx", version.ref = "workmanager" }
+
+# Glance (home-screen widget, Material 3 theming incl. dynamic color)
+glance-appwidget = { group = "androidx.glance", name = "glance-appwidget", version.ref = "glance" }
+glance-material3 = { group = "androidx.glance", name = "glance-material3", version.ref = "glance" }
 
 # Baseline Profiles (PERF-16): installs the checked-in baseline-prof.txt on Android 7+ without Play
 profileinstaller = { group = "androidx.profileinstaller", name = "profileinstaller", version.ref = "profileinstaller" }

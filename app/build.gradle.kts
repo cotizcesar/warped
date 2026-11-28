@@ -248,6 +248,10 @@ dependencies {
     // WorkManager
     implementation(libs.work.runtime.ktx)
 
+    // Glance: "Ask Warped" home-screen widget (quick access)
+    implementation(libs.glance.appwidget)
+    implementation(libs.glance.material3)
+
     // Baseline Profiles (PERF-16): installs the release baseline profile on first run
     implementation(libs.profileinstaller)
 
