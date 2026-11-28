@@ -523,8 +523,23 @@ fun ChatScreen(
 
     val handsFree by viewModel.handsFree.collectAsStateWithLifecycle()
     val imageMode by viewModel.imageMode.collectAsStateWithLifecycle()
-    // Image model not downloaded yet → open the download/gallery screen.
-    val onImageModeClick = { if (!viewModel.toggleImageMode()) onOpenImagine() }
+    val wizardState by viewModel.imageWizard.state.collectAsStateWithLifecycle()
+    var showTemplates by remember { mutableStateOf(false) }
+    // "Create an image": templates when the model is ready, else the download screen.
+    val onCreateImage = { if (viewModel.imageModelInstalled()) showTemplates = true else onOpenImagine() }
+    if (showTemplates) {
+        com.warped.ui.chat.imagegen.ImageTemplatesSheet(
+            onDismiss = { showTemplates = false },
+            onFreePrompt = {
+                showTemplates = false
+                if (!imageMode) viewModel.toggleImageMode()
+            },
+            onTryTemplate = { t ->
+                showTemplates = false
+                viewModel.imageWizard.start(t)
+            },
+        )
+    }
     val onHandsFreeClick = {
         if (handsFree || ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
@@ -771,7 +786,7 @@ fun ChatScreen(
                         }
                         // Starter suggestions (ChatGPT-style), pinned to the bottom;
                         // hidden while typing so they never overlap the keyboard.
-                        if (input.inputText.isEmpty() &&
+                        if (input.inputText.isEmpty() && wizardState == null &&
                             androidx.compose.foundation.layout.WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) == 0
                         ) Column(
                             modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp)
@@ -780,7 +795,7 @@ fun ChatScreen(
                                 SuggestionRow(
                                     icon = Icons.Outlined.Image,
                                     text = stringResource(R.string.suggest_create_image),
-                                    onClick = { if (!imageMode) onImageModeClick() },
+                                    onClick = onCreateImage,
                                 )
                             }
                             if (speechAvailable && (connection.selectedLocalModelId != null || connection.selectedRemoteModelId != null)) {
@@ -959,18 +974,26 @@ fun ChatScreen(
                     // tools right above the composer.
                     val canHandsFree = speechAvailable &&
                         (connection.selectedLocalModelId != null || connection.selectedRemoteModelId != null)
-                    if (canHandsFree || viewModel.imageGenSupported) {
+                    wizardState?.let { ws ->
+                        com.warped.ui.chat.imagegen.ImageWizardCard(ws, viewModel.imageWizard)
+                    }
+                    if (wizardState == null && (canHandsFree || imageMode)) {
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.padding(horizontal = 16.dp)
                         ) {
-                            if (viewModel.imageGenSupported) {
-                                androidx.compose.material3.FilterChip(
-                                    selected = imageMode,
-                                    onClick = onImageModeClick,
+                            // Image mode is entered from "Create an image" only; while
+                            // it is on, this chip shows it and its × leaves it.
+                            if (imageMode) {
+                                androidx.compose.material3.InputChip(
+                                    selected = true,
+                                    onClick = { viewModel.toggleImageMode() },
                                     label = { Text(stringResource(R.string.image_mode)) },
                                     leadingIcon = {
                                         Icon(Icons.Outlined.Image, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    },
+                                    trailingIcon = {
+                                        Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.cd_close), modifier = Modifier.size(18.dp))
                                     },
                                 )
                             }

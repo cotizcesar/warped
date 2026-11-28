@@ -1,0 +1,311 @@
+package com.warped.ui.chat.imagegen
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.outlined.Brush
+import androidx.compose.material.icons.outlined.Chair
+import androidx.compose.material.icons.outlined.EmojiEmotions
+import androidx.compose.material.icons.outlined.Face
+import androidx.compose.material.icons.outlined.Landscape
+import androidx.compose.material.icons.outlined.LocalFlorist
+import androidx.compose.material.icons.outlined.Pets
+import androidx.compose.material.icons.outlined.ShoppingBag
+import androidx.compose.material.icons.outlined.Verified
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SuggestionChip
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush as GBrush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import com.warped.R
+import com.warped.data.local.imagegen.ImageTemplate
+import com.warped.data.local.imagegen.ImageTemplates
+
+/** Card look per template: tint pair + icon (+ an example image when bundled). */
+private data class TemplateLook(val top: Color, val bottom: Color, val icon: ImageVector, val image: Int? = null)
+
+private fun lookFor(id: String): TemplateLook = when (id) {
+    "illustration" -> TemplateLook(Color(0xFFC9BEE6), Color(0xFF9C8CC9), Icons.Outlined.Brush, R.drawable.tpl_illustration)
+    "poster" -> TemplateLook(Color(0xFFF2A46B), Color(0xFFD9733D), Icons.Outlined.LocalFlorist, R.drawable.tpl_poster)
+    "logo" -> TemplateLook(Color(0xFFD5DCE3), Color(0xFFA8B3BF), Icons.Outlined.Verified, R.drawable.tpl_logo)
+    "sticker" -> TemplateLook(Color(0xFF2F6F68), Color(0xFF1C4B46), Icons.Outlined.EmojiEmotions, R.drawable.tpl_sticker)
+    "interior" -> TemplateLook(Color(0xFFE4C6E0), Color(0xFFC79BC2), Icons.Outlined.Chair, R.drawable.tpl_interior)
+    "landscape" -> TemplateLook(Color(0xFF9CC7E8), Color(0xFF5E93BD), Icons.Outlined.Landscape, R.drawable.tpl_landscape)
+    "character" -> TemplateLook(Color(0xFFE8D6C4), Color(0xFFC4A688), Icons.Outlined.Face, R.drawable.tpl_character)
+    "product" -> TemplateLook(Color(0xFFEDE7DD), Color(0xFFCFC3B0), Icons.Outlined.ShoppingBag, R.drawable.tpl_product)
+    "aerial" -> TemplateLook(Color(0xFF8BC48A), Color(0xFF4F8F4E), Icons.Outlined.Landscape, R.drawable.tpl_aerial)
+    "collector_tin" -> TemplateLook(Color(0xFFB8D4B0), Color(0xFF86AD7C), Icons.Outlined.ShoppingBag, R.drawable.tpl_collector_tin)
+    "sketch" -> TemplateLook(Color(0xFFF2F2EE), Color(0xFFD9D9D2), Icons.Outlined.Brush, R.drawable.tpl_sketch)
+    "retro80s" -> TemplateLook(Color(0xFFE7B9A8), Color(0xFFB9806C), Icons.Outlined.Face, R.drawable.tpl_retro80s)
+    "miniature" -> TemplateLook(Color(0xFFF3D9B1), Color(0xFFD9A869), Icons.Outlined.Chair, R.drawable.tpl_miniature)
+    "clay" -> TemplateLook(Color(0xFFF7C6A3), Color(0xFFE08F5A), Icons.Outlined.EmojiEmotions, R.drawable.tpl_clay)
+    "anime_scene" -> TemplateLook(Color(0xFFF6B7C4), Color(0xFFE07C93), Icons.Outlined.Face, R.drawable.tpl_anime_scene)
+    else -> TemplateLook(Color(0xFFB9D9A9), Color(0xFF7FAE69), Icons.Outlined.Pets, R.drawable.tpl_creature)
+}
+
+/**
+ * "Create an image": template grid (ChatGPT-style) → template detail with
+ * "Try it" → the guided questions start in the chat. The first tile is the
+ * free prompt.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ImageTemplatesSheet(
+    onDismiss: () -> Unit,
+    onFreePrompt: () -> Unit,
+    onTryTemplate: (ImageTemplate) -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var selected by remember { mutableStateOf<ImageTemplate?>(null) }
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+        AnimatedContent(targetState = selected, label = "templates") { template ->
+            if (template == null) {
+                TemplateGrid(onFreePrompt = onFreePrompt, onPick = { selected = it }, onClose = onDismiss)
+            } else {
+                TemplateDetail(template, onBack = { selected = null }, onTry = { onTryTemplate(template) })
+            }
+        }
+    }
+}
+
+@Composable
+private fun TemplateGrid(onFreePrompt: () -> Unit, onPick: (ImageTemplate) -> Unit, onClose: () -> Unit) {
+    var tab by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(ImageTemplate.Category.TRENDING) }
+    LazyVerticalGrid(
+        columns = GridCells.Adaptive(minSize = 150.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 32.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        item(span = { GridItemSpan(maxLineSpan) }) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(
+                    ImageTemplate.Category.TRENDING to R.string.templates_tab_trending,
+                    ImageTemplate.Category.TEMPLATES to R.string.templates_tab_templates,
+                ).forEach { (cat, label) ->
+                    androidx.compose.material3.FilterChip(
+                        selected = tab == cat,
+                        onClick = { tab = cat },
+                        label = { Text(stringResource(label), style = MaterialTheme.typography.titleSmall) },
+                        shape = MaterialTheme.shapes.extraLarge,
+                        border = null,
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                IconButton(onClick = onClose) { Icon(Icons.Filled.Close, stringResource(R.string.cd_close)) }
+            }
+        }
+        item(span = { GridItemSpan(maxLineSpan) }) {
+            Card(
+                onClick = onFreePrompt,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+            ) {
+                Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.AutoAwesome, null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
+                    Spacer(Modifier.size(12.dp))
+                    Column {
+                        Text(stringResource(R.string.templates_free), style = MaterialTheme.typography.titleMedium)
+                        Text(stringResource(R.string.templates_free_desc), style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
+        items(ImageTemplates.ALL.filter { it.category == tab }, key = { it.id }) { t -> TemplateTile(t, onClick = { onPick(t) }) }
+    }
+}
+
+@Composable
+private fun TemplateArt(template: ImageTemplate, modifier: Modifier) {
+    val look = lookFor(template.id)
+    Box(
+        modifier.background(GBrush.verticalGradient(listOf(look.top, look.bottom))),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (look.image != null) {
+            Image(painterResource(look.image), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        } else {
+            Icon(look.icon, null, tint = Color.White.copy(alpha = 0.9f), modifier = Modifier.size(56.dp))
+        }
+    }
+}
+
+@Composable
+private fun TemplateTile(template: ImageTemplate, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .aspectRatio(0.82f)
+            .clip(MaterialTheme.shapes.extraLarge)
+            .clickable(onClick = onClick)
+    ) {
+        TemplateArt(template, Modifier.fillMaxSize())
+        // Legibility scrim + label, bottom-left like the reference.
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(72.dp)
+                .align(Alignment.BottomCenter)
+                .background(GBrush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.55f))))
+        )
+        Text(
+            template.title.get(),
+            color = Color.White,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.align(Alignment.BottomStart).padding(14.dp)
+        )
+    }
+}
+
+@Composable
+private fun TemplateDetail(template: ImageTemplate, onBack: () -> Unit, onTry: () -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
+        Box {
+            TemplateArt(template, Modifier.fillMaxWidth().aspectRatio(1.2f))
+            IconButton(onClick = onBack, modifier = Modifier.padding(8.dp)) {
+                Box(Modifier.size(40.dp).clip(MaterialTheme.shapes.extraLarge).background(Color.Black.copy(alpha = 0.35f)), contentAlignment = Alignment.Center) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back), tint = Color.White)
+                }
+            }
+        }
+        Spacer(Modifier.height(20.dp))
+        Text(
+            stringResource(R.string.templates_create_fmt, template.title.get()),
+            style = MaterialTheme.typography.headlineSmall,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp).semantics { heading() }
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            template.description.get(),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp)
+        )
+        Spacer(Modifier.height(24.dp))
+        Button(onClick = onTry, modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp).height(52.dp)) {
+            Text(stringResource(R.string.templates_try))
+        }
+    }
+}
+
+/** The "1 of N" question card shown above the composer while a template is being filled. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ImageWizardCard(state: ImageWizard.State, wizard: ImageWizard, modifier: Modifier = Modifier) {
+    val q = state.question
+    Card(
+        modifier = modifier.fillMaxWidth().padding(horizontal = 12.dp),
+        shape = MaterialTheme.shapes.extraLarge,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+    ) {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = wizard::back, enabled = state.step > 0) {
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, stringResource(R.string.imgwizard_prev))
+                }
+                Text(stringResource(R.string.imgwizard_step_fmt, state.step + 1, state.total), style = MaterialTheme.typography.labelLarge)
+                IconButton(onClick = wizard::next) {
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, stringResource(R.string.imgwizard_next))
+                }
+                Spacer(Modifier.weight(1f))
+                IconButton(onClick = wizard::close) { Icon(Icons.Filled.Close, stringResource(R.string.cd_close)) }
+            }
+            AnimatedContent(targetState = state.step, label = "wizardStep") { _ ->
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(q.text.get(), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    if (q.options.isNotEmpty()) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            q.options.forEach { opt ->
+                                val label = opt.label.get()
+                                SuggestionChip(onClick = { wizard.choose(label, opt.value) }, label = { Text(label) })
+                            }
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextField(
+                            value = state.draft,
+                            onValueChange = wizard::setDraft,
+                            placeholder = { Text(q.placeholder.get()) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = if (state.isLast) ImeAction.Done else ImeAction.Next),
+                            keyboardActions = KeyboardActions(onAny = { wizard.next() }),
+                            colors = TextFieldDefaults.colors(
+                                focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
+                                focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
+                            ),
+                            modifier = Modifier.weight(1f),
+                        )
+                        val hasText = state.draft.isNotBlank()
+                        if (hasText) {
+                            Button(onClick = wizard::next) {
+                                Text(stringResource(if (state.isLast) R.string.imgwizard_create else R.string.imgwizard_next))
+                            }
+                        } else {
+                            OutlinedButton(onClick = wizard::next) {
+                                Text(stringResource(if (state.isLast) R.string.imgwizard_create else R.string.imgwizard_skip))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

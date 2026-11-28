@@ -2149,6 +2149,14 @@ class ChatViewModel @Inject constructor(
     /** When on, the next sends generate an image in the chat instead of text. */
     val imageMode: StateFlow<Boolean> = _imageMode.asStateFlow()
 
+    /** Guided template questions; finishing generates in this chat. */
+    val imageWizard = com.warped.ui.chat.imagegen.ImageWizard { template, prompt, summary ->
+        generateImageInChat(prompt, displayText = summary, captionTitle = template.title.get())
+    }
+
+    /** True once the image model is on disk (templates need it; else the download screen opens). */
+    fun imageModelInstalled(): Boolean = imageEngine?.isInstalled() == true
+
     /** Returns false when the image model still has to be downloaded (UI opens the download screen). */
     fun toggleImageMode(): Boolean {
         val engine = imageEngine ?: return false
@@ -2167,13 +2175,14 @@ class ChatViewModel @Inject constructor(
      * is an assistant message carrying the image (JPEG data URL) plus a short
      * caption that also gives the chat model context in later turns.
      */
-    private fun generateImageInChat(prompt: String) {
+    private fun generateImageInChat(prompt: String, displayText: String = prompt, captionTitle: String? = null) {
         val engine = imageEngine ?: return
         if (com.warped.data.local.imagegen.PromptSafety.isBlocked(prompt)) {
             _events.tryEmit(ChatEvent.Snackbar(context.getString(R.string.imagine_err_blocked)))
             return
         }
-        val userMessage = ChatMessage(role = Role.USER, content = prompt)
+        if (_input.value.isGenerating) return
+        val userMessage = ChatMessage(role = Role.USER, content = displayText)
         updateTranscript { it.copy(messages = it.messages + userMessage, error = null, isStreaming = true, streamingContent = "") }
         _imageProgress.value = com.warped.data.local.imagegen.ImageGenProgress(0, 1, "prepare", 0)
         _imageView.value = com.warped.data.local.imagegen.ImageProgressEstimator.View(0f, com.warped.data.local.imagegen.ImageProgressEstimator.Stage.PREPARE)
@@ -2204,7 +2213,7 @@ class ChatViewModel @Inject constructor(
                 }
             }
             try {
-                val conversationId = ensureConversation(prompt)
+                val conversationId = ensureConversation(captionTitle ?: prompt)
                 chatRepository.saveMessage(conversationId, userMessage)
                 val seed = kotlin.random.Random.nextLong(0, Int.MAX_VALUE.toLong())
                 val started = System.currentTimeMillis()
@@ -2213,7 +2222,7 @@ class ChatViewModel @Inject constructor(
                 val dataUrl = kotlinx.coroutines.withContext(Dispatchers.IO) { generatedImageDataUrl(file) }
                 val answer = ChatMessage(
                     role = Role.ASSISTANT,
-                    content = context.getString(R.string.image_generated_caption, prompt),
+                    content = context.getString(R.string.image_generated_caption, captionTitle ?: prompt),
                     imageUris = listOf(dataUrl),
                     stats = "${com.warped.data.local.imagegen.ImageBundles.SD_TURBO.displayName} · seed $seed · " +
                         String.format(java.util.Locale.US, "%.1f s", elapsed / 1000.0),
@@ -3197,7 +3206,9 @@ class ChatViewModel @Inject constructor(
      * in-progress recording and a previously kept clip.
      */
     fun cancelVoiceRecording() {
-        if (!_isVoiceRecording.value && voiceStarting) {
+        // A kept clip means spin-up is long over, whatever a late IO-side
+        // reset of voiceStarting says: cancel must discard it.
+        if (!_isVoiceRecording.value && voiceStarting && !_hasVoiceClip.value) {
             // WR-05: cancel tapped during spin-up — the IO coroutine
             // discards right after platform accept.
             pendingVoiceStop = PendingVoiceStop.DISCARD
