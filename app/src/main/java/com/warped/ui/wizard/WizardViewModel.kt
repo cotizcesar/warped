@@ -63,7 +63,10 @@ class WizardViewModel @Inject constructor(
 
         val litertlmCount = models.count {
             it.modelFormat.equals("LITERTLM", ignoreCase = true) ||
-                    it.modelFormat.equals("litertlm", ignoreCase = true)
+                it.modelFormat.equals("GGUF", ignoreCase = true) ||
+                it.filePath.endsWith(".litertlm", ignoreCase = true) ||
+                it.filePath.endsWith(".task", ignoreCase = true) ||
+                it.filePath.endsWith(".gguf", ignoreCase = true)
         }
 
         _uiState.update {
@@ -133,9 +136,10 @@ class WizardViewModel @Inject constructor(
         _uiState.update { it.copy(showExitConfirm = false) }
     }
 
-    fun completeWizard() {
+    fun completeWizard(onDone: (() -> Unit)? = null) {
         viewModelScope.launch(coroutineExceptionHandler) {
             wizardPreferences.markWizardComplete()
+            onDone?.invoke()
         }
     }
 }

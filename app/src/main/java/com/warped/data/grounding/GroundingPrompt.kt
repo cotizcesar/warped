@@ -63,8 +63,11 @@ object GroundingPrompt {
     fun languageDirective(text: String): String =
         if (isSpanish(text)) SPANISH_DIRECTIVE else ENGLISH_DIRECTIVE
 
+    private fun sanitizeUrlLine(url: String): String =
+        url.replace('\r', ' ').replace('\n', ' ').trim()
+
     fun buildBlock(url: String, text: String): String =
-        "--- Source [1]: $url ---\n$text\n--- End of sources ---"
+        "--- Source [1]: ${sanitizeUrlLine(url)} ---\n$text\n--- End of sources ---"
 
     /**
      * Phase 52 (FETCH-01): numbered fusion of N pages in paste order.
@@ -73,7 +76,7 @@ object GroundingPrompt {
      */
     fun buildFusedBlock(pages: List<Pair<String, String>>): String =
         (pages.mapIndexed { i, (url, text) ->
-            "--- Source [${i + 1}]: $url ---\n$text"
+            "--- Source [${i + 1}]: ${sanitizeUrlLine(url)} ---\n$text"
         } + "--- End of sources ---").joinToString("\n\n")
 
     /**

@@ -22,15 +22,17 @@ class ModelImportValidationTest {
         assertThat(hasImportableExtension("gemma.litertlm")).isTrue()
         assertThat(hasImportableExtension("Gemma.LITERTLM")).isTrue()
         assertThat(hasImportableExtension("model.task")).isTrue()
+        assertThat(hasImportableExtension("model.gguf")).isTrue()
+        assertThat(hasImportableExtension("Qwen3.5-2B-UD-Q4_K_XL.GGUF")).isTrue()
     }
 
     @Test
     fun `unsupported extensions are rejected`() {
-        assertThat(hasImportableExtension("model.gguf")).isFalse()
+        assertThat(hasImportableExtension("model.safetensors")).isFalse()
         assertThat(hasImportableExtension("model.litertlm.zip")).isFalse()
         assertThat(hasImportableExtension("litertlm")).isFalse()
-        assertThat(validateImport("model.gguf", gb, 100 * gb))
-            .isEqualTo(ImportFailure.UnsupportedExtension("model.gguf"))
+        assertThat(validateImport("model.safetensors", gb, 100 * gb))
+            .isEqualTo(ImportFailure.UnsupportedExtension("model.safetensors"))
     }
 
     @Test

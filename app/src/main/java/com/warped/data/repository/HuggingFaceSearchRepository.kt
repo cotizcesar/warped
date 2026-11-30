@@ -2,11 +2,14 @@ package com.warped.data.repository
 
 import com.warped.data.remote.huggingface.HfModelFile
 import com.warped.data.remote.huggingface.HfRepoSummary
+import com.warped.data.remote.huggingface.hfGgufSearchUrl
 import com.warped.data.remote.huggingface.hfSearchUrl
 import com.warped.data.remote.huggingface.hfTreeUrl
+import com.warped.data.remote.huggingface.parseDownloadableModelFiles
 import com.warped.data.remote.huggingface.parseHfSearchResponse
-import com.warped.data.remote.huggingface.parseLitertlmFiles
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
@@ -71,14 +74,30 @@ class HuggingFaceSearchRepository @Inject constructor(
     suspend fun search(query: String): HfResult<List<HfRepoSummary>> {
         val key = normalize(query)
         cachedSearch(key)?.let { return HfResult.Ok(it) }
-        return fetch(hfSearchUrl(key), ::parseHfSearchResponse).also { result ->
-            if (result is HfResult.Ok) synchronized(searchCache) { searchCache[key] = result.value }
+        val result = coroutineScope {
+            val litertJob = async { fetch(hfSearchUrl(key), ::parseHfSearchResponse) }
+            val ggufJob = async { fetch(hfGgufSearchUrl(key), ::parseHfSearchResponse) }
+            val litertRes = litertJob.await()
+            val ggufRes = ggufJob.await()
+            when {
+                litertRes is HfResult.Ok && ggufRes is HfResult.Ok -> {
+                    val merged = (litertRes.value + ggufRes.value)
+                        .distinctBy { it.id }
+                        .sortedByDescending { it.downloads }
+                    HfResult.Ok(merged)
+                }
+                litertRes is HfResult.Ok -> litertRes
+                ggufRes is HfResult.Ok -> ggufRes
+                else -> litertRes
+            }
         }
+        if (result is HfResult.Ok) synchronized(searchCache) { searchCache[key] = result.value }
+        return result
     }
 
     suspend fun listLitertlmFiles(repoId: String): HfResult<List<HfModelFile>> {
         cachedFiles(repoId)?.let { return HfResult.Ok(it) }
-        return fetch(hfTreeUrl(repoId), ::parseLitertlmFiles).also { result ->
+        return fetch(hfTreeUrl(repoId), ::parseDownloadableModelFiles).also { result ->
             if (result is HfResult.Ok) synchronized(treeCache) { treeCache[repoId] = result.value }
         }
     }

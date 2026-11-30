@@ -7,6 +7,7 @@ import com.warped.data.local.db.dao.MessageDao
 import com.warped.data.local.db.entity.ConversationEntity
 import com.warped.data.local.db.entity.toDomain
 import com.warped.data.local.db.entity.toEntity
+import com.warped.data.local.db.entity.toRoleSafe
 import com.warped.domain.model.ChatMessage
 import com.warped.domain.model.Conversation
 import com.warped.domain.model.ConversationTranscript
@@ -39,16 +40,20 @@ class ChatRepositoryImpl @Inject constructor(
     override suspend fun loadConversation(conversationId: Long): Pair<Conversation, List<ChatMessage>>? {
         val conv = conversationDao.getById(conversationId) ?: return null
         val entities = messageDao.getByConversation(conversationId)
-        // Phase 53 (SRC-02): hydrate assistant messages with groundedSources
-        // urls (ok AND omitida — fixing the okUrls-only drop) plus
-        // groundedSourceDetails in source_index order. Only assistant rows
-        // carry source rows, so user rows skip the extra query.
+        val hasAssistant = entities.any { it.role.toRoleSafe() == Role.ASSISTANT }
+        val sourcesByMsgId = if (hasAssistant) {
+            groundedSourceDao.getByConversation(conversationId)
+                .groupBy { it.messageId }
+                .mapValues { (_, list) -> list.map { it.toDomain() } }
+        } else {
+            emptyMap()
+        }
         val msgs = entities.map { entity ->
             val base = entity.toDomain()
             if (base.role != Role.ASSISTANT) {
                 base
             } else {
-                val details = groundedSourceDao.getByMessage(entity.id).map { it.toDomain() }
+                val details = sourcesByMsgId[entity.id].orEmpty()
                 base.copy(
                     groundedSources = details.map { it.url },
                     groundedSourceDetails = details,
@@ -109,8 +114,8 @@ class ChatRepositoryImpl @Inject constructor(
             createdAt = existing?.createdAt ?: message.toEntity(conversationId).createdAt,
         )
         messageDao.update(entity)
+        groundedSourceDao.deleteByMessage(rowId)
         if (sources.isNotEmpty()) {
-            groundedSourceDao.deleteByMessage(rowId)
             groundedSourceDao.insertAll(sources.mapIndexed { i, src -> src.toEntity(rowId, i) })
         }
         conversationDao.updateTimestamp(conversationId, System.currentTimeMillis())
@@ -131,6 +136,8 @@ class ChatRepositoryImpl @Inject constructor(
     override suspend fun getConversationTitle(conversationId: Long): String? {
         return try {
             conversationDao.getTitle(conversationId)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             null
         }
@@ -167,6 +174,8 @@ class ChatRepositoryImpl @Inject constructor(
     override suspend fun getMessageAudioPath(messageId: Long): String? =
         try {
             messageDao.getById(messageId)?.audioPath
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Timber.e(e, "ChatRepository: getMessageAudioPath(%d) failed", messageId)
             null

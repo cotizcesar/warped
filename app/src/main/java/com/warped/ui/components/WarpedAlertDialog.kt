@@ -53,9 +53,9 @@ fun WarpedAlertDialog(
     ) {
         Card(
             modifier = modifier
-                .fillMaxWidth()
                 .padding(horizontal = 24.dp)
-                .widthIn(max = 400.dp),
+                .widthIn(max = 400.dp)
+                .fillMaxWidth(),
             shape = shape,
             colors = CardDefaults.cardColors(containerColor = containerColor),
             elevation = CardDefaults.cardElevation(defaultElevation = tonalElevation)

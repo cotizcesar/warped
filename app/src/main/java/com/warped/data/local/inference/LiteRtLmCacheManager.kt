@@ -67,7 +67,11 @@ class LiteRtLmCacheManager @Inject constructor(
     suspend fun touchAccess(modelPath: String) = withContext(Dispatchers.IO) {
         val target = cacheDirForModel(modelPath)
         if (target.exists()) {
-            target.setLastModified(System.currentTimeMillis())
+            val now = System.currentTimeMillis()
+            target.setLastModified(now)
+            target.walkTopDown()
+                .filter { it.isFile }
+                .forEach { it.setLastModified(now) }
         }
     }
 

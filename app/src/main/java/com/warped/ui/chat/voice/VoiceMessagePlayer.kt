@@ -110,11 +110,15 @@ class VoiceMessagePlayer(
     /** Fired on platform errors; playback is already stopped. */
     var onError: (() -> Unit)? = null
 
+    /** Fired when playback is paused externally (e.g., audio focus loss). */
+    var onPaused: (() -> Unit)? = null
+
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
         if (change == AudioManager.AUDIOFOCUS_LOSS ||
             change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
         ) {
             pause()
+            onPaused?.invoke()
         }
     }
 
@@ -234,6 +238,7 @@ class VoiceMessagePlayer(
     }
 
     /** Best-effort seek (no-op on failure). */
+    @Synchronized
     fun seekTo(ms: Int) {
         try {
             handle?.seekTo(ms)
@@ -243,6 +248,7 @@ class VoiceMessagePlayer(
     }
 
     /** Best-effort position in ms (0 when idle or on failure). */
+    @Synchronized
     fun positionMs(): Int {
         return try {
             handle?.getCurrentPosition() ?: 0
@@ -253,6 +259,7 @@ class VoiceMessagePlayer(
     }
 
     /** Best-effort duration in ms (0 when idle or on failure). */
+    @Synchronized
     fun durationMs(): Int {
         return try {
             handle?.getDuration() ?: 0

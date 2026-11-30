@@ -52,16 +52,16 @@ class ActiveModelSelection @Inject constructor(
     private val _remoteSelection = MutableStateFlow(RemoteSelection())
     val remoteSelection: StateFlow<RemoteSelection> = _remoteSelection.asStateFlow()
 
-    private val json = Json
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
     /**
      * 2026-10-04 ANR guard: Keystore writes (EncryptedSharedPreferences,
      * first-touch MasterKey unlock) must never run on Main — picks happen
-     * mid-interaction. In-memory flows update synchronously (UI + logic
-     * observe instantly); persistence is best-effort background. Worst
-     * case on process death before the write lands: the user re-picks.
+     * mid-interaction. Single-threaded IO dispatcher serializes writes so
+     * rapid connect/disconnect calls never land out of order.
      */
-    private val persistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val persistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
 
     private fun persistAsync(block: () -> Unit) {
         persistScope.launch {
@@ -87,7 +87,7 @@ class ActiveModelSelection @Inject constructor(
                 val saved = json.decodeFromString<SavedRemote>(raw)
                 _remoteSelection.value = RemoteSelection(
                     modelId = saved.modelId,
-                    providerType = saved.providerType?.let { ProviderType.valueOf(it) },
+                    providerType = saved.providerType?.let { runCatching { ProviderType.valueOf(it) }.getOrNull() },
                     endpointId = saved.endpointId
                 )
             }
@@ -127,6 +127,7 @@ class ActiveModelSelection @Inject constructor(
 
     fun markLocalDisconnected() {
         _localSelection.value = _localSelection.value.copy(isConnected = false, isLoading = false)
+        deriveActiveModel()
     }
 
     fun selectRemote(modelId: String, providerType: ProviderType, endpointId: Long) {
@@ -222,7 +223,7 @@ class ActiveModelSelection @Inject constructor(
     }
 
     fun saveLastConversation(conversationId: Long) {
-        try { keystoreManager.put(LAST_CONVERSATION_KEY, conversationId.toString()) } catch (e: Exception) { Timber.e(e, "ActiveModel: persist conversation failed") }
+        persistAsync { keystoreManager.put(LAST_CONVERSATION_KEY, conversationId.toString()) }
     }
 
     fun getLastConversation(): Long {

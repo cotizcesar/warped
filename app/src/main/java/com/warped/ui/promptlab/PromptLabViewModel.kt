@@ -14,6 +14,8 @@ import com.warped.domain.model.Role
 import com.warped.domain.model.StreamToken
 import com.warped.domain.model.SyntaxTheme
 import com.warped.domain.prompt.PromptTemplate
+import com.warped.domain.model.ProviderType
+import com.warped.domain.repository.EndpointRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -32,6 +34,7 @@ class PromptLabViewModel @Inject constructor(
     private val templates: Set<@JvmSuppressWildcards PromptTemplate>,
     private val providerRouter: ProviderRouter,
     private val activeModelSelection: ActiveModelSelection,
+    private val endpointRepository: EndpointRepository,
     private val advancedPreferences: AdvancedPreferences,
     @param:ApplicationContext private val context: Context,
 ) : ViewModel() {
@@ -51,8 +54,11 @@ class PromptLabViewModel @Inject constructor(
     val ui: StateFlow<PromptLabUiState> = combine(
         _ui,
         activeModelSelection.activeModel,
-    ) { state, active ->
-        state.copy(activeModelId = active?.modelId)
+        activeModelSelection.localSelection,
+        activeModelSelection.remoteSelection,
+    ) { state, active, local, remote ->
+        val resolvedId = active?.modelId ?: local.modelId ?: remote.modelId
+        state.copy(activeModelId = resolvedId)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), _ui.value)
 
     fun selectTemplate(id: String) {
@@ -64,11 +70,26 @@ class PromptLabViewModel @Inject constructor(
     }
 
     fun setLanguage(lang: String) {
-        _ui.update { it.copy(targetLanguage = lang.ifBlank { "English" }) }
+        _ui.update { it.copy(targetLanguage = lang) }
     }
 
     fun clearError() {
         _ui.update { it.copy(error = null) }
+    }
+
+    private var runJob: kotlinx.coroutines.Job? = null
+    private var activeHelper: com.warped.domain.llm.LlmModelHelper? = null
+
+    fun stop() {
+        runCatching { activeHelper?.stopResponse() }
+        runJob?.cancel()
+        runJob = null
+        _ui.update { it.copy(isRunning = false) }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        stop()
     }
 
     fun run() {
@@ -77,18 +98,17 @@ class PromptLabViewModel @Inject constructor(
         if (s.input.isBlank() || s.isRunning) return
 
         val active = activeModelSelection.activeModel.value
-        if (active == null) {
+        val localSel = activeModelSelection.localSelection.value
+        val remoteSel = activeModelSelection.remoteSelection.value
+        val resolvedModelId = active?.modelId ?: localSel.modelId ?: remoteSel.modelId
+        val resolvedProvider = active?.providerType
+            ?: if (localSel.modelId != null) ProviderType.LITE_RT_LM else remoteSel.providerType
+        if (resolvedModelId == null || resolvedProvider == null) {
             _ui.update { it.copy(error = context.getString(R.string.lab_error_no_model)) }
             return
         }
-        val helper = try {
-            providerRouter.resolveLocalHelper(active.providerType, active.modelId)
-        } catch (e: Exception) {
-            _ui.update { it.copy(error = e.message ?: context.getString(R.string.lab_error_resolve)) }
-            return
-        }
         val userPrompt = template.userPromptTemplate(
-            mapOf("input" to s.input, "language" to s.targetLanguage)
+            mapOf("input" to s.input, "language" to s.targetLanguage.ifBlank { "English" })
         )
         val request = ChatRequest(
             messages = listOf(
@@ -98,34 +118,53 @@ class PromptLabViewModel @Inject constructor(
             parameters = GenerationParameters(temperature = 0.3f, maxTokens = 1024),
         )
 
-        viewModelScope.launch {
+        runJob?.cancel()
+        runJob = viewModelScope.launch {
             _ui.update { it.copy(isRunning = true, output = "", error = null) }
+            val helper = try {
+                if (resolvedProvider == ProviderType.LITE_RT_LM) {
+                    providerRouter.resolveLocalHelper(resolvedProvider, resolvedModelId)
+                } else {
+                    val endpoint = remoteSel.endpointId?.let { endpointRepository.getById(it) }
+                        ?: endpointRepository.getActive()
+                        ?: throw IllegalStateException("No endpoint selected")
+                    providerRouter.resolveHelper(endpoint, resolvedModelId)
+                }
+            } catch (e: Exception) {
+                _ui.update { it.copy(isRunning = false, error = e.message ?: context.getString(R.string.lab_error_resolve)) }
+                return@launch
+            }
+            activeHelper = helper
             val buffer = StringBuilder()
+            var lastEmitMs = 0L
             try {
+                helper.initialize(resolvedModelId)
                 helper.runInference(request, enableThinking = false).collect { token ->
                     when (token) {
                         is StreamToken.Delta -> {
                             buffer.append(token.content)
-                            _ui.update { it.copy(output = buffer.toString()) }
+                            val now = System.currentTimeMillis()
+                            if (now - lastEmitMs >= 50L) {
+                                lastEmitMs = now
+                                _ui.update { it.copy(output = buffer.toString()) }
+                            }
                         }
-                        is StreamToken.Done -> _ui.update { it.copy(isRunning = false) }
+                        is StreamToken.Done -> _ui.update { it.copy(output = buffer.toString(), isRunning = false) }
                         is StreamToken.Error -> _ui.update {
-                            it.copy(isRunning = false, error = token.message)
+                            it.copy(output = buffer.toString(), isRunning = false, error = token.message)
                         }
-                        // 47-02: tool status is not text — ignored by PromptLab.
-                        is StreamToken.ToolStatus -> Unit
-                        // 47-03: remote-loop completion records are not text either.
-                        is StreamToken.ToolCompleted -> Unit
-                        // Phase 57 UI-review: typed tools-unsupported
-                        // notice carries no text — ignored by PromptLab.
-                        is StreamToken.ToolsUnsupported -> Unit
-                        // Quick-task (live-thinking): native thought carries
-                        // no answer text — ignored by PromptLab.
+                        is StreamToken.ToolStatus,
+                        is StreamToken.ToolCompleted,
+                        is StreamToken.ToolsUnsupported,
                         is StreamToken.Thinking -> Unit
                     }
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
-                _ui.update { it.copy(isRunning = false, error = e.message ?: context.getString(R.string.lab_error_inference)) }
+                _ui.update { it.copy(output = buffer.toString(), isRunning = false, error = e.message ?: context.getString(R.string.lab_error_inference)) }
+            } finally {
+                _ui.update { it.copy(output = buffer.toString(), isRunning = false) }
             }
         }
     }

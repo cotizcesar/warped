@@ -1,31 +1,34 @@
-*.iml
-.gradle
-/local.properties
-/.idea
-.DS_Store
-/build
-/captures
-.externalNativeBuild
-.cxx
-local.properties
+# Gradle & build outputs
+.gradle/
+.kotlin/
+/build/
+/app/build/
+/app/.cxx/
+/baselineprofile/build/
+.externalNativeBuild/
+.cxx/
+captures/
+*.kotlin_module
 
-# Android
-/app/build
-/app/.cxx
+# Local config & secrets
+/local.properties
+app/keystore/
 
 # IDE
-.idea/
+/.idea/
 *.iml
 *.iws
 
-# OS
+# OS & logs
 .DS_Store
 Thumbs.db
-
-# Kotlin
-*.kotlin_module
-
-# Logs
 *.log
-app/keystore/
-baselineprofile/build/
+
+# Local AI tooling (never commit)
+.claude/
+.opencode/
+.planning/
+
+# Third-party native sources (fetched/cloned locally)
+/third_party/llama.cpp/
+/third_party/stable-diffusion.cpp/

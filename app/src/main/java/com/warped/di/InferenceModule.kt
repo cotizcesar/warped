@@ -7,6 +7,7 @@ import com.warped.data.local.inference.BackendDetector
 import com.warped.data.local.inference.EngineManager
 import com.warped.data.local.inference.LiteRTLmEngine
 import com.warped.data.local.inference.LiteRtLmCacheManager
+import com.warped.data.local.inference.LlamaCppEngine
 import com.warped.data.local.inference.ModelImportManager
 import com.warped.data.repository.LocalModelRepositoryImpl
 import com.warped.data.repository.ModelAllowlistRepository
@@ -36,7 +37,8 @@ object InferenceModule {
         @ApplicationContext context: Context,
         cacheManager: LiteRtLmCacheManager,
         allowlist: ModelAllowlistRepository,
-    ): EngineManager = EngineManager(liteRTLmEngine, backendDetector, context, cacheManager, allowlist)
+        llamaCppEngine: LlamaCppEngine,
+    ): EngineManager = EngineManager(liteRTLmEngine, backendDetector, context, cacheManager, allowlist, llamaCppEngine)
 
     @Provides
     @Singleton

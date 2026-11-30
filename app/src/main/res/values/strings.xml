@@ -6,6 +6,9 @@
     <string name="cancel">Cancel</string>
     <string name="pause">Pause</string>
     <string name="resume">Resume</string>
+    <string name="retry">Retry</string>
+    <string name="stop">Stop</string>
+    <string name="imagegen_not_installed_notice">Download the on-device image model from Models first.</string>
     <string name="save">Save</string>
     <string name="delete">Delete</string>
     <string name="edit">Edit</string>
@@ -552,6 +555,7 @@
     <string name="endpoint_hint_gemini">Uses Gemini\'s OpenAI-compatible API with a Google AI Studio key.</string>
     <string name="hands_free">Hands-free</string>
     <string name="hands_free_listening">Listening…</string>
+    <string name="hands_free_image_ready">Your image is ready.</string>
     <!-- Hugging Face search (uncurated LiteRT-LM repos) -->
     <string name="hf_tab_catalog">Catalog</string>
     <string name="hf_tab_search">Search Hugging Face</string>
@@ -613,6 +617,10 @@
     <string name="imagine_prompt">Describe the image</string>
     <string name="imagine_prompt_hint">A red apple on a wooden table, studio lighting</string>
     <string name="imagine_generate">Generate</string>
+    <string name="imagine_quality_label">Quality</string>
+    <string name="imagine_quality_fast">Fast</string>
+    <string name="imagine_quality_balanced">Balanced</string>
+    <string name="imagine_quality_high">High</string>
     <string name="imagine_generating">Generating… %1$d%%</string>
     <string name="imagine_tip">English prompts work best. The chat model is unloaded while generating.</string>
     <string name="imagine_gallery">Your images</string>
@@ -650,7 +658,13 @@
     <string name="local_api_notif_running">Local API running on %1$s:%2$d</string>
     <string name="local_api_notif_stop">Stop</string>
     <string name="image_generated_caption">Generated image: %1$s</string>
-    <string name="image_mode">Generate image</string>
+    <string name="image_mode">Image</string>
+    <string name="image_mode_placeholder">Describe the image…</string>
+    <string name="image_mode_photo_placeholder">Describe how to restyle this photo…</string>
+    <string name="image_mode_templates_chip">Templates</string>
+    <string name="attach_menu_create_image">Create image</string>
+    <string name="attach_menu_create_image_desc">Templates &amp; on-device generator</string>
+    <string name="attach_menu_photo_restyle_desc">Pick a photo to restyle</string>
     <string name="suggest_create_image">Create an image</string>
     <string name="suggest_talk">Talk hands-free</string>
     <string name="suggest_instructions">Set instructions for this chat</string>
@@ -671,6 +685,7 @@
     <string name="imgwizard_create">Create</string>
     <string name="templates_tab_trending">Trending</string>
     <string name="templates_tab_templates">Templates</string>
+    <string name="templates_badge_photo">Photo</string>
     <string name="templates_upload_photo">Upload photo</string>
     <string name="templates_take_photo">Take photo</string>
     <string name="templates_photo_note">Runs on this phone; your photo never leaves it. Keeps the composition and colors — faces will not look exactly like the person.</string>
@@ -852,4 +867,204 @@
     <string name="help_s9_step2">Recording stops at 60 seconds; only the first 30 seconds are sent to the model.</string>
     <string name="help_s9_step3">Voice messages are transcribed on this device and sent only to audio-capable local models.</string>
     <string name="help_s9_step4">Voice messages stay on this device for now — remote endpoints show a Device-only notice.</string>
+
+    <!-- Unified UI & ChatGPT/Claude/Gemini Upgrades -->
+    <string name="cd_new_chat">New chat</string>
+    <string name="chat_options_title">Chat options</string>
+    <string name="chat_options_instructions">Chat instructions</string>
+    <string name="chat_options_instructions_default">Default — tap to customize persona or rules</string>
+    <string name="chat_options_thinking">Reasoning mode</string>
+    <string name="chat_options_thinking_desc">Let the model think step by step before answering</string>
+    <string name="chat_options_params">Generation parameters</string>
+    <string name="chat_options_params_desc">Temperature, Top-K, context and token limits</string>
+    <string name="chat_options_export">Share conversation</string>
+    <string name="chat_options_export_desc">Export this chat as formatted Markdown</string>
+    <string name="chat_options_copy_export">Copy conversation</string>
+    <string name="chat_options_copy_export_desc">Copy full transcript as Markdown</string>
+    <string name="chat_options_delete">Delete this chat</string>
+    <string name="chat_options_delete_desc">Permanently remove this conversation</string>
+    <string name="chat_exported_copied">Conversation copied as Markdown</string>
+
+    <string name="image_view_prompt">View prompt</string>
+    <string name="image_hide_prompt">Hide prompt</string>
+    <string name="image_save_gallery">Save</string>
+    <string name="image_saved_gallery">Saved to Pictures/Warped</string>
+    <string name="image_share_action">Share</string>
+    <string name="image_remix_action">Remix</string>
+    <string name="cd_save_image">Save image to gallery</string>
+    <string name="cd_share_image">Share image</string>
+    <string name="cd_remix_image">Remix image in chat</string>
+
+    <string name="cd_copy_message">Copy message</string>
+    <string name="cd_share_message">Share message</string>
+
+    <string name="attach_menu_voice_note">Voice message</string>
+    <string name="attach_menu_voice_note_desc">Record audio for audio-capable models</string>
+    <string name="cd_hands_free_start">Start hands-free voice chat</string>
+    <string name="cd_hands_free_stop">Stop hands-free voice chat</string>
+    <string name="cd_scroll_bottom">Scroll to bottom</string>
+
+    <string name="empty_greeting">What can I help with?</string>
+    <string name="empty_subtitle_model">Running locally on your device</string>
+    <string name="empty_subtitle_remote">Connected to remote model</string>
+    <string name="starter_image_title">Create image</string>
+    <string name="starter_image_sub">Templates or prompt</string>
+    <string name="starter_voice_title">Voice chat</string>
+    <string name="starter_voice_sub">Hands-free conversation</string>
+    <string name="starter_code_title">Write code</string>
+    <string name="starter_code_sub">Build, explain or debug</string>
+    <string name="starter_code_prompt">Help me write and explain a clean solution in code. What language or problem should we tackle?</string>
+    <string name="starter_brainstorm_title">Brainstorm</string>
+    <string name="starter_brainstorm_sub">Ideas, plans &amp; notes</string>
+    <string name="starter_brainstorm_prompt">Let\'s brainstorm! Give me 5 creative, practical ideas for </string>
+
+    <string name="image_model_sheet_title">Enable on-device image generation</string>
+    <string name="image_model_sheet_desc">Download SD-Turbo (~1.9 GB) once to create and remix images privately inside any chat — completely offline.</string>
+    <string name="image_model_download_btn">Download SD-Turbo</string>
+
+    <!-- Drawer grouping & actions -->
+    <string name="drawer_group_pinned">Pinned</string>
+    <string name="drawer_group_today">Today</string>
+    <string name="drawer_group_yesterday">Yesterday</string>
+    <string name="drawer_group_week">Previous 7 days</string>
+    <string name="drawer_group_older">Older</string>
+    <string name="drawer_rename_chat">Rename</string>
+    <string name="drawer_rename_title">Rename chat</string>
+    <string name="drawer_rename_label">Chat title</string>
+    <string name="drawer_pin_chat">Pin</string>
+    <string name="drawer_unpin_chat">Unpin</string>
+    <string name="drawer_delete_chat">Delete</string>
+    <string name="drawer_more_actions">More actions</string>
+    <string name="drawer_recents_menu">Recents options</string>
+
+    <!-- Unified Settings -->
+    <string name="settings_section_labs">Tools &amp; Labs</string>
+    <string name="settings_section_data">Data &amp; Storage</string>
+    <string name="settings_section_help">Help &amp; About</string>
+    <string name="settings_help_row">How to use Warped</string>
+    <string name="settings_help_row_desc">Guides for local models, remote APIs, vision, voice and web search</string>
+    <string name="settings_api_running_fmt">Running on port %1$d</string>
+    <string name="settings_api_stopped_summary">Stopped · OpenAI-compatible local endpoint</string>
+    <string name="settings_expand">Expand</string>
+    <string name="settings_collapse">Collapse</string>
+
+    <!-- Unified Models Hub & Library Gallery -->
+    <string name="models_tab_installed">Installed</string>
+    <string name="models_tab_catalog">Catalog</string>
+    <string name="models_tab_remote">Remote API</string>
+    <string name="models_image_gen_section">Image Generation</string>
+    <string name="models_image_gen_installed">Installed · Offline text-to-image &amp; photo remix</string>
+    <string name="models_image_gen_not_installed">Not installed · ~1.9 GB offline download</string>
+    <string name="models_catalog_search_hint">Search Hugging Face (e.g. gemma, qwen)…</string>
+    <string name="models_empty_installed">No local models yet — switch to Catalog to download one.</string>
+    <string name="models_empty_remote">No remote endpoints yet — tap + to connect Ollama, LM Studio, or OpenAI.</string>
+    <string name="library_tab_documents">Documents</string>
+    <string name="library_tab_images">Images</string>
+    <string name="library_images_empty_title">No generated images yet</string>
+    <string name="library_images_empty_desc">Images you create in chat appear here so you can save, share, or delete them anytime.</string>
+    <string name="library_image_deleted">Image deleted</string>
+
+    <!-- In-chat search & Slash commands -->
+    <string name="chat_options_search">Find in chat</string>
+    <string name="chat_options_search_desc">Search messages inside this conversation</string>
+    <string name="chat_search_placeholder">Find in conversation…</string>
+    <string name="chat_search_count_fmt">%1$d / %2$d</string>
+    <string name="chat_search_no_matches">0 matches</string>
+    <string name="cd_search_prev">Previous match</string>
+    <string name="cd_search_next">Next match</string>
+    <string name="slash_cmd_image_desc">Switch to image generation mode</string>
+    <string name="slash_cmd_templates_desc">Browse visual image templates</string>
+    <string name="slash_cmd_voice_desc">Start hands-free voice conversation</string>
+    <string name="slash_cmd_instructions_desc">Customize chat instructions &amp; persona</string>
+    <string name="slash_cmd_new_desc">Start a fresh conversation</string>
+    <string name="slash_cmd_export_desc">Copy conversation as Markdown</string>
+
+    <!-- ChatGPT / Claude / Gemini Drawer -->
+    <string name="drawer_workspace_models_badge_fmt">%1$d local</string>
+    <string name="drawer_workspace_library_sub">Docs &amp; Images</string>
+    <string name="drawer_filter_all">All</string>
+    <string name="drawer_filter_pinned_fmt">Pinned (%1$d)</string>
+    <string name="drawer_select_chats">Select chats</string>
+    <string name="drawer_selected_count_fmt">%1$d selected</string>
+    <string name="drawer_select_all">All</string>
+    <string name="drawer_done">Done</string>
+    <string name="drawer_delete_selected_title">Delete selected chats</string>
+    <plurals name="drawer_delete_selected_msg">
+        <item quantity="one">Permanently delete %1$d selected conversation? This cannot be undone.</item>
+        <item quantity="other">Permanently delete %1$d selected conversations? This cannot be undone.</item>
+    </plurals>
+    <string name="drawer_collapse_all">Collapse groups</string>
+    <string name="drawer_expand_all">Expand groups</string>
+    <string name="drawer_empty_chats">No conversations yet</string>
+    <string name="drawer_empty_chats_sub">Start a new chat above</string>
+    <plurals name="drawer_search_results_fmt">
+        <item quantity="one">%1$d result</item>
+        <item quantity="other">%1$d results</item>
+    </plurals>
+    <string name="drawer_footer_local_fmt">%1$s · Local</string>
+    <string name="drawer_footer_remote_fmt">%1$s · API</string>
+    <string name="drawer_footer_no_model">Tap to choose a model</string>
+    <string name="cd_drawer_select_mode">Select chats</string>
+    <string name="cd_drawer_help">Help</string>
+    <string name="cd_drawer_settings">Settings</string>
+
+    <!-- Live Voice Mode (ChatGPT Voice / Gemini Live / Claude Voice) -->
+    <string name="live_voice_badge">Live</string>
+    <string name="live_voice_listening">Listening…</string>
+    <string name="live_voice_thinking">Thinking…</string>
+    <string name="live_voice_creating_image">Creating image…</string>
+    <string name="live_voice_speaking">Speaking…</string>
+    <string name="live_voice_paused">Paused</string>
+    <string name="live_voice_ready">Ready</string>
+    <string name="live_voice_hint_listening">Speak naturally, or ask to create an image</string>
+    <string name="live_voice_hint_listening_commit">Tap orb to send now</string>
+    <string name="live_voice_hint_thinking">Tap orb to stop and speak</string>
+    <string name="live_voice_hint_speaking">Tap orb to interrupt</string>
+    <string name="live_voice_hint_paused">Tap mic or orb to resume</string>
+    <string name="live_voice_caption_you">You</string>
+    <string name="live_voice_caption_ai">Warped</string>
+    <string name="live_voice_image_created_hint">Image created — tap chat to view</string>
+    <string name="live_voice_speed_fmt">%1$s×</string>
+    <string name="cd_live_minimize">Minimize live voice to chat</string>
+    <string name="cd_live_expand">Expand live voice</string>
+    <string name="cd_live_captions">Toggle live captions</string>
+    <string name="cd_live_mute">Mute microphone</string>
+    <string name="cd_live_unmute">Resume microphone</string>
+    <string name="cd_live_speed">Change voice speed</string>
+    <string name="cd_live_interrupt">Interrupt and speak</string>
+    <string name="cd_live_end">End live voice</string>
+    <string name="slash_cmd_speak_desc">Synthesize neural voice audio with templates</string>
+    <string name="slash_cmd_music_desc">Compose on-device music with templates</string>
+    <string name="creative_download_channel">Creative AI models</string>
+    <string name="creative_models_section_title">Creative Studio Models</string>
+    <string name="creative_tab_image">Image</string>
+    <string name="creative_tab_voice">Voice</string>
+    <string name="creative_tab_music">Music</string>
+    <string name="creative_model_active">Active</string>
+    <string name="creative_model_use">Use</string>
+    <string name="creative_model_download">Download</string>
+    <string name="creative_manage_models">Models</string>
+    <string name="creative_chip_voice">Voice</string>
+    <string name="creative_chip_music">Music</string>
+    <string name="creative_badge_voice">Generated voice</string>
+    <string name="creative_badge_music">Generated music</string>
+    <string name="creative_share_audio">Share audio clip</string>
+    <string name="creative_voice_generating">Synthesizing voice…</string>
+    <string name="creative_music_generating">Composing music…</string>
+    <string name="creative_music_generating_steps">Composing music (%1$d/%2$d)…</string>
+    <string name="creative_voice_failed">Voice synthesis failed.</string>
+    <string name="creative_music_failed">Music generation failed.</string>
+    <string name="creative_voice_not_installed">Download a Voice model in Models first.</string>
+    <string name="creative_music_not_installed">Download a Music model in Models first.</string>
+    <string name="voice_generated_caption">Voice: %1$s</string>
+    <string name="music_generated_caption">Music: %1$s</string>
+    <string name="voice_studio_title">Create voice</string>
+    <string name="voice_studio_speaker_label">Voice speaker</string>
+    <string name="voice_studio_speed_label">Speed</string>
+    <string name="voice_studio_free">Free script</string>
+    <string name="voice_studio_free_desc">Type any text and speak it with an on-device neural voice</string>
+    <string name="music_studio_title">Create music</string>
+    <string name="music_studio_duration_label">Duration</string>
+    <string name="music_studio_free">Free prompt</string>
+    <string name="music_studio_free_desc">Describe genre, mood, and instruments to compose offline</string>
 </resources>

@@ -89,14 +89,14 @@ object EndpointFormLogic {
     }
 
     /**
-     * Type used to list models / test from the form. LM Studio keeps its
-     * native lister (it understands every LM Studio mode).
+     * Type used to list models / test from the form. Honors [lmStudioMode] so
+     * custom OpenAI-compatible or Anthropic-compatible servers probe their
+     * actual `/v1/models` protocol instead of LM Studio's `/api/v1/models`.
      */
-    fun probeApiType(formApiType: String): ProviderType = try {
-        ProviderType.valueOf(formApiType)
-    } catch (_: IllegalArgumentException) {
-        ProviderType.CUSTOM
-    }
+    fun probeApiType(
+        formApiType: String,
+        lmStudioMode: String = MODE_NATIVE,
+    ): ProviderType = resolveApiType(formApiType, lmStudioMode)
 
     /** Adds `http://` when no scheme is given and a trailing `/`. */
     fun normalizeUrl(raw: String): String {

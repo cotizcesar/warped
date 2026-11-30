@@ -72,23 +72,19 @@ class AnthropicProvider(
     private val multiUrlFetcher: MultiUrlFetcher? = null,
     private val webPageFetcher: WebPageFetcher? = null,
     private val advancedPreferences: AdvancedPreferences? = null,
+    private val unifiedToolExecutor: com.warped.data.agentic.UnifiedToolExecutor? = null,
 ) : LlmProvider {
     override val type = ProviderType.ANTHROPIC
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(120, TimeUnit.SECONDS)
-        .apply {
+    private val client = ProviderHttpClient.newBuilder()
+        .addInterceptor { chain ->
+            val builder = chain.request().newBuilder()
+                .header("anthropic-version", "2023-06-01")
             if (!apiKey.isNullOrBlank()) {
-                addInterceptor { chain ->
-                    val request = chain.request().newBuilder()
-                        .header("x-api-key", apiKey)
-                        .header("anthropic-version", "2023-06-01")
-                        .build()
-                    chain.proceed(request)
-                }
+                builder.header("x-api-key", apiKey)
             }
+            chain.proceed(builder.build())
         }
         .build()
 
@@ -116,44 +112,40 @@ class AnthropicProvider(
 
     override fun chat(request: ChatRequest): Flow<StreamToken> = flow {
         val systemMessage = request.messages.firstOrNull { it.role.name == "SYSTEM" }?.content
-        val mapped = request.messages
-            .filter { it.role.name != "SYSTEM" && it.content.isNotBlank() }
-            .map {
-                // Phase 49 (DEL-01): Anthropic has no tool role (only
-                // user/assistant are valid) — TOOL rows replay as
-                // user-adjacent text.
-                if (it.role == Role.TOOL) {
-                    val (role, text) = it.toProviderText()
-                    AnthropicMessage.text(role, text)
-                } else {
-                    val content = if (it.role == Role.USER) inputSanitizer.sanitize(it.content) else it.content
-                    AnthropicMessage.text(it.role.name.lowercase(), content)
-                }
-            }
-        // Current-turn images ride as native `image` blocks on the last
-        // user message (user report 2026-10-03: the compat paths dropped
-        // them and the model answered "no image attached").
-        val baseMessages = if (request.images.isEmpty()) {
-            mapped
-        } else {
-            val lastUser = mapped.indexOfLast { it.role == "user" }
-            if (lastUser < 0) {
-                mapped
+        val kept = HistoryImageCarry.selectKeptUrls(request.messages)
+        val lastIndex = request.messages.lastIndex
+        val baseMessages = request.messages.mapIndexedNotNull { index, msg ->
+            if (msg.role.name == "SYSTEM") return@mapIndexedNotNull null
+            val extra = if (index == lastIndex && msg.role == Role.USER) {
+                request.images.filter { it.isNotBlank() }
+            } else emptyList()
+            val images = (kept[index].orEmpty() + extra).distinct()
+            val effectiveText = if (msg.role == Role.USER) {
+                msg.content.ifBlank { msg.transcript.orEmpty() }
             } else {
-                val current = mapped[lastUser]
-                val text = (current.content as? JsonPrimitive)?.content.orEmpty()
-                mapped.toMutableList().also {
-                    it[lastUser] = AnthropicMessage.userWithImages(text, request.images)
-                }
+                msg.content
+            }
+            if (effectiveText.isBlank() && images.isEmpty()) return@mapIndexedNotNull null
+            if (msg.role == Role.TOOL) {
+                val (role, text) = msg.toProviderText()
+                AnthropicMessage.text(role, text)
+            } else if (msg.role == Role.USER && images.isNotEmpty()) {
+                val sanitized = if (effectiveText.isNotBlank()) inputSanitizer.sanitize(effectiveText) else ""
+                AnthropicMessage.userWithImages(sanitized, images)
+            } else {
+                val content = if (msg.role == Role.USER) inputSanitizer.sanitize(effectiveText) else effectiveText
+                AnthropicMessage.text(msg.role.name.lowercase(), content)
             }
         }
-        // Phase 57 (57-02): unarmed turns keep the exact pre-57 plain path;
-        // armed turns run the native tools/tool_use/tool_result round driver.
-        if (!isLoopArmed(request.webOverride)) {
+        val webArmed = isLoopArmed(request.webOverride)
+        val armTools = webArmed ||
+            (unifiedToolExecutor != null && ddg != null && multiUrlFetcher != null && webPageFetcher != null) ||
+            (!request.documentBlock.isNullOrBlank() && ddg != null && multiUrlFetcher != null && webPageFetcher != null)
+        if (!armTools) {
             postPlainTurn(systemMessage, baseMessages, request)
             return@flow
         }
-        runTooledLoop(systemMessage, baseMessages, request)
+        runTooledLoop(systemMessage, baseMessages, request, webToolsEnabled = webArmed)
     }.flowOn(Dispatchers.IO)
 
     /**
@@ -211,9 +203,11 @@ class AnthropicProvider(
                     parseAnthropicSse(responseBody, json).collect { emit(it) }
                 }
             } else {
-                val errorBody = response.errorBody()?.string() ?: response.message()
+                val errorBody = response.errorBody()?.use { it.string().take(2000) } ?: response.message()
                 emit(StreamToken.Error("HTTP ${response.code()}: $errorBody"))
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             emit(StreamToken.Error("Connection failed: ${e.message}"))
         }
@@ -225,21 +219,30 @@ class AnthropicProvider(
         messages: List<AnthropicMessage>,
         tools: List<AnthropicTool>?,
         request: ChatRequest,
-    ): AnthropicChatRequest = AnthropicChatRequest(
-        model = modelId,
-        maxTokens = request.parameters.maxTokens.takeIf { it > 0 } ?: 4096,
-        messages = messages,
-        system = systemMessage,
-        stream = true,
-        temperature = request.parameters.temperature,
-        topP = request.parameters.topP,
-        topK = request.parameters.topK,
-        thinking = if (request.parameters.reasoningEnabled != false) {
-            val budget = (request.parameters.maxTokens * 0.75).toInt().coerceIn(1024, 8192)
-            AnthropicThinking(type = "enabled", budgetTokens = budget)
-        } else null,
-        tools = tools,
-    )
+    ): AnthropicChatRequest {
+        val thinkingEnabled = request.parameters.reasoningEnabled != false
+        val requestedMax = request.parameters.maxTokens.takeIf { it > 0 } ?: 4096
+        val thinkingBudget = if (thinkingEnabled) {
+            (requestedMax * 0.75).toInt().coerceIn(1024, 8192)
+        } else null
+        // Anthropic Messages API requires max_tokens > thinking.budget_tokens
+        // and forbids non-default temperature/top_k/top_p when thinking is enabled.
+        val effectiveMaxTokens = if (thinkingBudget != null && requestedMax <= thinkingBudget) {
+            thinkingBudget + 1024
+        } else requestedMax
+        return AnthropicChatRequest(
+            model = modelId,
+            maxTokens = effectiveMaxTokens,
+            messages = messages,
+            system = systemMessage,
+            stream = true,
+            temperature = if (thinkingEnabled) null else request.parameters.temperature,
+            topP = if (thinkingEnabled) null else request.parameters.topP,
+            topK = if (thinkingEnabled) null else request.parameters.topK,
+            thinking = thinkingBudget?.let { AnthropicThinking(type = "enabled", budgetTokens = it) },
+            tools = tools,
+        )
+    }
 
     /**
      * Phase 57 (57-02): agentic round driver — the 57-01 OpenAI loop
@@ -255,8 +258,22 @@ class AnthropicProvider(
         systemMessage: String?,
         baseMessages: List<AnthropicMessage>,
         request: ChatRequest,
+        webToolsEnabled: Boolean = true,
     ) {
-        var attachedTools: List<AnthropicTool>? = defaultAnthropicTools()
+        val availability = com.warped.data.agentic.ToolAvailability(
+            webToolsEnabled = webToolsEnabled,
+            hasAttachedDocument = !request.documentBlock.isNullOrBlank(),
+            libraryEnabled = false,
+            offlineToolsEnabled = true,
+            extendedOfflineToolsEnabled = unifiedToolExecutor != null,
+            androidActionsEnabled = unifiedToolExecutor != null,
+            imageGenAvailable = unifiedToolExecutor?.isImageGenInstalled() == true,
+            voiceGenAvailable = unifiedToolExecutor?.isVoiceGenInstalled() == true,
+            musicGenAvailable = unifiedToolExecutor?.isMusicGenInstalled() == true,
+            clipboardEnabled = unifiedToolExecutor?.isClipboardEnabled() == true,
+            mcpTools = unifiedToolExecutor?.getEnabledMcpTools().orEmpty(),
+        )
+        var attachedTools: List<AnthropicTool>? = com.warped.data.agentic.ToolRegistry.anthropicTools(availability)
         val roundMessages = baseMessages.toMutableList()
         var callsUsed = 0
         var capFed = false
@@ -339,11 +356,18 @@ class AnthropicProvider(
                             // surface their structured sources via
                             // ToolCompleted so the VM persists Fuentes rows
                             // on Done (same shape as local loop turns).
-                            val outcome = executeRemoteTool(canonical, argsMap, contextSize, request.documentBlock)
-                            // Quick-task (tool-failure-note): failures ride
-                            // the transient errorReason note (never
-                            // persisted, model-fed text untouched).
-                            if (outcome.sources.isNotEmpty() || outcome.failed) {
+                            val outcome = executeRemoteTool(canonical, argsMap, contextSize, request.documentBlock, availability.clipboardEnabled)
+                            val record = com.warped.domain.model.ToolCallRecord(
+                                toolName = canonical,
+                                displayTitle = display,
+                                argumentsSummary = LocalToolLoop.formatArgsSummary(argsMap),
+                                resultSummary = summarizeForTranscript(outcome.text),
+                                failed = outcome.failed,
+                                generatedImageDataUrl = outcome.generatedImageDataUrl,
+                                generatedAudioPath = outcome.generatedAudioPath,
+                                generatedAudioDurationMs = outcome.generatedAudioDurationMs,
+                            )
+                            if (outcome.sources.isNotEmpty() || outcome.failed || outcome.generatedImageDataUrl != null || outcome.generatedAudioPath != null || unifiedToolExecutor != null) {
                                 emit(
                                     StreamToken.ToolCompleted(
                                         call.id,
@@ -355,6 +379,7 @@ class AnthropicProvider(
                                         },
                                         sources = outcome.sources,
                                         images = outcome.images,
+                                        record = record,
                                     ),
                                 )
                             }
@@ -390,88 +415,32 @@ class AnthropicProvider(
         args: Map<String, Any?>,
         contextSize: Int,
         documentBlock: String?,
+        clipboardAllowed: Boolean = false,
     ): LocalToolLoop.ToolCallOutcome {
-        // Unknown names fail closed here — the body below never runs them.
-        LocalToolLoop.validateArgs(toolName, args)?.let { return LocalToolLoop.ToolCallOutcome(it) }
-        val online = try {
-            webPageFetcher?.hasValidatedInternet() == true
-        } catch (_: Exception) {
-            false
-        }
-        return withContext(Dispatchers.IO) {
-            when (LocalToolLoop.mapToolCallName(toolName)) {
-                LocalToolLoop.TOOL_WEB_SEARCH -> {
-                    if (!online) return@withContext LocalToolLoop.ToolCallOutcome(LocalToolLoop.OFFLINE_STRING)
-                    val query = (args["query"] as? String).orEmpty()
-                    val repo = ddg
-                        ?: return@withContext LocalToolLoop.ToolCallOutcome(
-                            LocalToolLoop.toolFailureMessage("search unavailable"),
-                        )
-                    try {
-                        // Explicit args (no Kotlin defaults): keeps the call
-                        // on the instance method so MockK can stub it.
-                        // Quick-task (loop-images): includeImages=true ALWAYS
-                        // — the DDG leg ignores it (no image API); loop
-                        // search calls fuse zero images.
-                        val outcome = repo.search(
-                            query = query,
-                            maxResults = DuckDuckGoSearchRepository.DEFAULT_MAX_RESULTS,
-                            contextSize = contextSize,
-                            includeImages = true,
-                        )
-                        LocalToolLoop.ToolCallOutcome(
-                            text = LocalToolLoop.mapSearchOutcome(outcome),
-                            sources = LocalToolLoop.searchSources(outcome),
-                            images = LocalToolLoop.searchImages(outcome),
-                        )
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        Timber.w(e, "Anthropic: web_search failed")
-                        LocalToolLoop.ToolCallOutcome(LocalToolLoop.toolFailureMessage(e.message.orEmpty()), failed = true)
-                    }
-                }
-                LocalToolLoop.TOOL_WEB_FETCH -> {
-                    if (!online) return@withContext LocalToolLoop.ToolCallOutcome(LocalToolLoop.OFFLINE_STRING)
-                    val url = ((args["url"] as? String).orEmpty()).trim()
-                    val fetcher = multiUrlFetcher
-                        ?: return@withContext LocalToolLoop.ToolCallOutcome(
-                            LocalToolLoop.toolFailureMessage("fetch unavailable"),
-                        )
-                    try {
-                        val result = fetcher.fetchAll(
-                            urls = listOf(url),
-                            contextSize = contextSize,
-                            onProgress = null,
-                        )
-                        LocalToolLoop.ToolCallOutcome(
-                            text = LocalToolLoop.mapFetchResult(result),
-                            sources = LocalToolLoop.fetchSources(result),
-                        )
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        Timber.w(e, "Anthropic: web_fetch failed")
-                        LocalToolLoop.ToolCallOutcome(LocalToolLoop.toolFailureMessage(e.message.orEmpty()), failed = true)
-                    }
-                }
-                LocalToolLoop.TOOL_READ_TEXT -> {
-                    // No internet gate: the block is already in hand (fused
-                    // into the turn by the VM) — a local file read needs no
-                    // socket. Unbound attachment degrades, never throws;
-                    // sources stay empty (the VM owns the document Fuentes
-                    // row directly, so no double-emit through ToolCompleted).
-                    val block = documentBlock
-                    if (block.isNullOrBlank()) {
-                        return@withContext LocalToolLoop.ToolCallOutcome(
-                            LocalToolLoop.DOCUMENT_READ_FAILED_STRING,
-                        )
-                    }
-                    LocalToolLoop.ToolCallOutcome(LocalToolLoop.mapDocumentResult(block))
-                }
-                else -> LocalToolLoop.ToolCallOutcome(LocalToolLoop.unknownToolMessage(toolName))
+        val executor = unifiedToolExecutor ?: run {
+            val repo = ddg
+            val fetcher = multiUrlFetcher
+            val net = webPageFetcher
+            if (repo == null || fetcher == null || net == null) {
+                return LocalToolLoop.ToolCallOutcome(
+                    LocalToolLoop.toolFailureMessage("tool executor unavailable"),
+                    failed = true,
+                )
             }
+            com.warped.data.agentic.UnifiedToolExecutor(repo, fetcher, net)
         }
+        return executor.execute(
+            toolName = toolName,
+            args = args,
+            ctx = com.warped.data.agentic.UnifiedToolExecutor.ExecutionContext(
+                contextSize = contextSize,
+                documentBlock = documentBlock,
+                webToolsAllowed = true,
+                libraryAllowed = false,
+                clipboardAllowed = clipboardAllowed,
+                logTag = "Anthropic",
+            ),
+        )
     }
 
     /** Phase 57 (57-02): ≤200-char single-line transcript summary. */
@@ -661,7 +630,11 @@ class AnthropicProvider(
                             }
                         }
                     } catch (e: IOException) {
+                        if (call.isCanceled()) {
+                            return AnthropicRoundResult(aborted = true)
+                        }
                         Timber.e(e, "Anthropic: SSE stream read failed")
+                        return AnthropicRoundResult(error = "Connection failed: ${e.message ?: "stream interrupted"}")
                     }
                     pendingError?.let { return AnthropicRoundResult(error = it) }
                     if (thinkingOpen) {
@@ -847,9 +820,13 @@ class AnthropicProvider(
                 if (source.exhausted()) {
                     emit(StreamToken.Done())
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 if (thinkingOpen) emit(StreamToken.Delta("</think>"))
                 emit(StreamToken.Error("SSE parse error: ${e.message}"))
+            } finally {
+                body.close()
             }
         }
     }

@@ -153,6 +153,8 @@ data class ChatConnectionState(
     // Phase 53 (TOGGLE-01): live global default for the Heredar hint
     // ("Heredar (activado/desactivado global)"). Mirrors DataStore.
     val webGroundingEnabled: Boolean = true,
+    /** True ONLY when the active local/remote model is verified capable of calling tools. */
+    val activeModelSupportsTools: Boolean = false,
 )
 
 /**
@@ -219,6 +221,7 @@ data class ChatUiState(
     val conversationProviderType: ProviderType? = null,
     val webOverride: Boolean? = null,
     val webGroundingEnabled: Boolean = true,
+    val activeModelSupportsTools: Boolean = false,
 )
 
 /** 48-01: the single derivation point monolith-shim ← sub-states. */
@@ -271,6 +274,7 @@ fun combineSnapshot(
     conversationProviderType = connection.conversationProviderType,
     webOverride = connection.webOverride,
     webGroundingEnabled = connection.webGroundingEnabled,
+    activeModelSupportsTools = connection.activeModelSupportsTools,
 )
 
 enum class TrafficLightState {

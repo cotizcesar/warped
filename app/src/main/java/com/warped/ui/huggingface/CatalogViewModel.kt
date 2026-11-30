@@ -145,9 +145,11 @@ class CatalogViewModel @Inject constructor(
                 )
                 if (activeModelSelection.localSelection.value.modelId == model.filePath) {
                     try {
-                        engineManager.unloadCurrent()
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            engineManager.unloadNow()
+                        }
                     } catch (e: Exception) {
-                        Timber.w(e, "CatalogVM: unloadCurrent failed")
+                        Timber.w(e, "CatalogVM: unloadNow failed")
                     }
                     activeModelSelection.disconnectLocal()
                 }

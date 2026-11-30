@@ -4,13 +4,16 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import com.warped.data.remote.network.AuthInterceptor
+import com.warped.data.remote.network.PublicOnlyDns
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Call
+import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.logging.HttpLoggingInterceptor
 import okio.Buffer
 import timber.log.Timber
 import java.io.IOException
@@ -66,11 +69,12 @@ class WebPageFetcher @Inject constructor(
         .readTimeout(15, TimeUnit.SECONDS)
         .callTimeout(30, TimeUnit.SECONDS)
         .followRedirects(false)
+        .followSslRedirects(false)
+        .dns(if (baseClient.dns === Dns.SYSTEM) PublicOnlyDns else baseClient.dns)
         .apply {
-            // AuthInterceptor is tag-gated per endpoint, but the fetch
-            // request carries no endpoint tag — strip it anyway so endpoint
-            // Authorization headers can never leak to arbitrary hosts.
-            interceptors().removeAll { it is AuthInterceptor }
+            // Strip AuthInterceptor and any body-buffering logging interceptors so
+            // endpoint credentials never leak and debug logging cannot OOM fetchers.
+            interceptors().clear()
         }
         .build()
 
@@ -153,7 +157,8 @@ class WebPageFetcher @Inject constructor(
                             if (read == -1L) break
                             remaining -= read
                         }
-                        val raw = sink.readUtf8()
+                        val charset = body.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
+                        val raw = sink.readString(charset)
                         // Phase 58 (OG-01): OG reads the SAME document bytes —
                         // parse-only, zero new sockets. HtmlToMarkdown strips
                         // meta tags internally, so parse raw afresh (in-memory).

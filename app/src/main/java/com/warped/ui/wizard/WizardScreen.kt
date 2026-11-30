@@ -42,12 +42,16 @@ fun WizardScreen(
     )
 
     LaunchedEffect(uiState.currentPage) {
-        pagerState.animateScrollToPage(uiState.currentPage)
+        if (pagerState.currentPage != uiState.currentPage) {
+            pagerState.animateScrollToPage(uiState.currentPage)
+        }
     }
 
-    LaunchedEffect(pagerState.currentPage) {
-        if (pagerState.currentPage != uiState.currentPage) {
-            viewModel.goToPage(pagerState.currentPage)
+    LaunchedEffect(pagerState) {
+        androidx.compose.runtime.snapshotFlow { pagerState.settledPage }.collect { settled ->
+            if (settled != uiState.currentPage) {
+                viewModel.goToPage(settled)
+            }
         }
     }
 
@@ -59,7 +63,9 @@ fun WizardScreen(
                 Text(stringResource(R.string.wizard_exit_text), color = MaterialTheme.colorScheme.onSurfaceVariant)
             },
             confirmButton = {
-                TextButton(onClick = onWizardComplete) {
+                TextButton(onClick = {
+                    viewModel.completeWizard(onDone = onWizardComplete)
+                }) {
                     Text(stringResource(R.string.wizard_exit), color = MaterialTheme.colorScheme.error)
                 }
             },
@@ -132,11 +138,12 @@ fun WizardScreen(
                     if (isLastPage) {
                         Button(
                             onClick = {
-                                viewModel.completeWizard()
-                                if (uiState.isReEntry) {
-                                    onBackFromReEntry()
-                                } else {
-                                    onWizardComplete()
+                                viewModel.completeWizard {
+                                    if (uiState.isReEntry) {
+                                        onBackFromReEntry()
+                                    } else {
+                                        onWizardComplete()
+                                    }
                                 }
                             },
                             shape = MaterialTheme.shapes.medium
@@ -151,7 +158,7 @@ fun WizardScreen(
                         }
                     } else {
                         Button(
-                            onClick = { viewModel.skipCurrentStep() },
+                            onClick = { viewModel.goToNextPage() },
                             shape = MaterialTheme.shapes.medium
                         ) {
                             Text(

@@ -2,6 +2,7 @@ package com.warped.ui.chat.imagegen
 
 import android.content.Context
 import android.util.Base64
+import androidx.core.graphics.scale
 import com.warped.R
 import com.warped.data.local.imagegen.ImageBundles
 import com.warped.data.local.imagegen.ImageGenProgress
@@ -77,7 +78,7 @@ class ChatImageGeneration(
         if (template.needsPhoto) {
             if (photo != null) generateFromPhoto(template, photo, prompt, summary)
         } else {
-            generate(prompt, displayText = summary, captionTitle = template.title.get())
+            generate(prompt, displayText = summary, captionTitle = template.title.get(), isTemplatePrompt = true)
         }
     }
 
@@ -141,7 +142,49 @@ class ChatImageGeneration(
             source = photo,
             strength = strength,
             userImages = listOf(photoUrl),
+            isTemplatePrompt = true,
         )
+    }
+
+    /**
+     * Restyles a photo attached in the main chat composer (img2img) using a
+     * content [photoUri]. Decodes off-main via [PhotoDecoder] and routes into
+     * the same in-chat generation flow.
+     */
+    fun generateWithPhotoUri(
+        prompt: String,
+        displayText: String = prompt,
+        photoUri: android.net.Uri,
+        captionTitle: String? = null,
+        strength: Float = 0.8f,
+    ) {
+        val e = engine ?: return
+        if (PromptSafety.isBlocked(prompt)) {
+            host.snackbar(context.getString(R.string.imagine_err_blocked))
+            return
+        }
+        if (host.isGenerating) {
+            Timber.w("ImageChat: ignored, a generation is already running")
+            return
+        }
+        e.scope.launch(Dispatchers.Main.immediate + host.exceptionHandler) {
+            val bitmap = withContext(Dispatchers.IO) {
+                PhotoDecoder.decode(context, photoUri, maxEdge = 1024)
+            }
+            if (bitmap == null) {
+                host.snackbar(context.getString(R.string.templates_photo_error))
+                return@launch
+            }
+            val photoUrl = withContext(Dispatchers.IO) { jpegDataUrl(bitmap, maxEdge = 768) }
+            generate(
+                prompt = prompt,
+                displayText = displayText,
+                captionTitle = captionTitle ?: prompt,
+                source = bitmap,
+                strength = strength,
+                userImages = listOf(photoUrl),
+            )
+        }
     }
 
     fun generate(
@@ -151,6 +194,7 @@ class ChatImageGeneration(
         source: android.graphics.Bitmap? = null,
         strength: Float = 0.8f,
         userImages: List<String> = emptyList(),
+        isTemplatePrompt: Boolean = false,
     ) {
         val e = engine ?: return
         if (PromptSafety.isBlocked(prompt)) {
@@ -192,17 +236,36 @@ class ChatImageGeneration(
                 val conversationId = host.ensureConversation(captionTitle ?: prompt)
                 host.saveMessage(conversationId, userMessage)
                 val seed = kotlin.random.Random.nextLong(0, Int.MAX_VALUE.toLong())
+                val quality = e.preferredQuality()
+                val activeBundle = e.activeBundle()
                 val started = System.currentTimeMillis()
-                val file = e.generate(prompt, seed, source, strength)
+                val file = e.generate(
+                    prompt = prompt,
+                    seed = seed,
+                    source = source,
+                    strength = strength,
+                    quality = quality,
+                    isTemplatePrompt = isTemplatePrompt,
+                )
                 val elapsed = System.currentTimeMillis() - started
                 val dataUrl = withContext(Dispatchers.IO) { dataUrlOf(file) }
+                val effectiveSteps = when (activeBundle.engine) {
+                    ImageBundles.Engine.LITERT -> quality.steps
+                    ImageBundles.Engine.GGML -> ImageGenerationEngine.stepsForGgml(activeBundle, quality)
+                }
+                val aspect = if (activeBundle.supportsAspectRatio) {
+                    runCatching { e.preferredAspectRatio() }.getOrDefault(com.warped.data.local.imagegen.ImageAspectRatio.DEFAULT)
+                } else {
+                    com.warped.data.local.imagegen.ImageAspectRatio.SQUARE
+                }
+                val sizeTag = "${aspect.width}×${aspect.height}"
                 val answer = ChatMessage(
                     role = Role.ASSISTANT,
                     content = context.getString(R.string.image_generated_caption, captionTitle ?: prompt) +
                         "\n\n" + PROMPT_PREFIX + prompt +
                         (if (source != null) "\n" + STRENGTH_PREFIX + strength else ""),
                     imageUris = listOf(dataUrl),
-                    stats = "${ImageBundles.SD_TURBO.displayName} · seed $seed · " +
+                    stats = "${activeBundle.displayName} · $sizeTag · ${effectiveSteps}× · seed $seed · " +
                         String.format(Locale.US, "%.1f s", elapsed / 1000.0),
                 )
                 host.onAnswer(answer)
@@ -249,12 +312,15 @@ class ChatImageGeneration(
         fun jpegDataUrl(bitmap: android.graphics.Bitmap, maxEdge: Int): String {
             val scale = minOf(1f, maxEdge.toFloat() / maxOf(bitmap.width, bitmap.height))
             val scaled = if (scale < 1f) {
-                android.graphics.Bitmap.createScaledBitmap(bitmap, (bitmap.width * scale).toInt(), (bitmap.height * scale).toInt(), true)
+                bitmap.scale((bitmap.width * scale).toInt().coerceAtLeast(1), (bitmap.height * scale).toInt().coerceAtLeast(1))
             } else bitmap
-            val bytes = java.io.ByteArrayOutputStream().use { out ->
-                scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, out); out.toByteArray()
+            val bytes = try {
+                java.io.ByteArrayOutputStream().use { out ->
+                    scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, out); out.toByteArray()
+                }
+            } finally {
+                if (scaled !== bitmap) scaled.recycle()
             }
-            if (scaled !== bitmap) scaled.recycle()
             return "data:image/jpeg;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP)
         }
 

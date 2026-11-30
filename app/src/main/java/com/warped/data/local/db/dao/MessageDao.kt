@@ -56,4 +56,11 @@ interface MessageDao {
             "AND created_at = :createdAt AND role = 'ASSISTANT' LIMIT 1",
     )
     suspend fun findAssistantRowId(conversationId: Long, createdAt: Long): Long?
+
+    /** Local offline search across past messages for the `search_chat_history` tool. */
+    @Query(
+        "SELECT * FROM messages WHERE (role = 'USER' OR role = 'ASSISTANT') " +
+            "AND content LIKE :pattern ESCAPE '\\' ORDER BY created_at DESC LIMIT :limit",
+    )
+    suspend fun searchByContent(pattern: String, limit: Int): List<MessageEntity>
 }

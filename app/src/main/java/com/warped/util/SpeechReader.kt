@@ -1,6 +1,9 @@
 package com.warped.util
 
 import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -25,10 +28,21 @@ class SpeechReader @Inject constructor(
     private var tts: TextToSpeech? = null
     private var ready = false
     private var pending: Pair<String, String>? = null
+    private var focusRequest: AudioFocusRequest? = null
 
     private val _speakingId = MutableStateFlow<String?>(null)
     /** Id of the message being read, or null. */
     val speakingId: StateFlow<String?> = _speakingId.asStateFlow()
+
+    private val _speechRate = MutableStateFlow(1.0f)
+    /** Playback speed multiplier (0.75x .. 1.75x). */
+    val speechRate: StateFlow<Float> = _speechRate.asStateFlow()
+
+    fun setSpeechRate(rate: Float) {
+        val clamped = rate.coerceIn(0.75f, 1.75f)
+        _speechRate.value = clamped
+        if (ready) runCatching { tts?.setSpeechRate(clamped) }
+    }
 
     /** Toggle: reads [text] for [id], or stops if that message is already playing. */
     fun toggle(id: String, text: String) {
@@ -50,13 +64,14 @@ class SpeechReader @Inject constructor(
 
     fun stop() {
         pending = null
-        tts?.stop()
+        runCatching { tts?.stop() }
         _speakingId.value = null
+        abandonAudioFocus()
     }
 
     fun shutdown() {
         stop()
-        tts?.shutdown()
+        runCatching { tts?.shutdown() }
         tts = null
         ready = false
     }
@@ -67,34 +82,93 @@ class SpeechReader @Inject constructor(
             val engine = tts
             if (!ready || engine == null) {
                 Timber.w("SpeechReader: TTS init failed (%d)", status)
+                // Fully tear down so future toggle() retries init instead of wedging _speakingId.
+                runCatching { engine?.shutdown() }
+                tts = null
+                ready = false
+                pending = null
                 _speakingId.value = null
+                abandonAudioFocus()
                 return@TextToSpeech
             }
             engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) = Unit
                 override fun onDone(utteranceId: String?) {
-                    if (_speakingId.value == utteranceId) _speakingId.value = null
+                    if (_speakingId.value == utteranceId) {
+                        _speakingId.value = null
+                        abandonAudioFocus()
+                    }
                 }
                 @Deprecated("Deprecated in Java")
                 override fun onError(utteranceId: String?) {
-                    if (_speakingId.value == utteranceId) _speakingId.value = null
+                    clearIfMatches(utteranceId)
+                }
+                override fun onError(utteranceId: String?, errorCode: Int) {
+                    Timber.w("SpeechReader: utterance error (%d) for %s", errorCode, utteranceId)
+                    clearIfMatches(utteranceId)
+                }
+                override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                    clearIfMatches(utteranceId)
                 }
             })
-            pending?.let { (id, text) -> speakNow(engine, id, text) }
+            val toSpeak = pending
             pending = null
+            toSpeak?.let { (id, text) -> speakNow(engine, id, text) }
+        }
+    }
+
+    private fun clearIfMatches(utteranceId: String?) {
+        val current = _speakingId.value ?: return
+        if (utteranceId == null || utteranceId == current || utteranceId.startsWith("$current#")) {
+            _speakingId.value = null
+            abandonAudioFocus()
         }
     }
 
     private fun speakNow(engine: TextToSpeech, id: String, text: String) {
-        // Follow the app/device locale; the engine falls back if unsupported.
+        requestAudioFocus()
         runCatching { engine.language = Locale.getDefault() }
-        // TTS has a per-utterance length limit: queue in chunks.
+        runCatching { engine.setSpeechRate(_speechRate.value) }
         val chunks = MarkdownStripper.chunk(text, TextToSpeech.getMaxSpeechInputLength() - 1)
+        if (chunks.isEmpty()) {
+            _speakingId.value = null
+            abandonAudioFocus()
+            return
+        }
         chunks.forEachIndexed { i, chunk ->
             val mode = if (i == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-            // Only the last chunk carries the message id, so onDone fires once at the end.
             val utterance = if (i == chunks.lastIndex) id else "$id#$i"
-            engine.speak(chunk, mode, null, utterance)
+            val rc = runCatching { engine.speak(chunk, mode, null, utterance) }.getOrDefault(TextToSpeech.ERROR)
+            if (rc == TextToSpeech.ERROR) {
+                Timber.w("SpeechReader: engine.speak returned ERROR on chunk %d", i)
+                _speakingId.value = null
+                abandonAudioFocus()
+                return
+            }
+        }
+    }
+
+    private fun requestAudioFocus() {
+        runCatching {
+            val am = context.getSystemService(AudioManager::class.java) ?: return
+            val req = focusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build(),
+                )
+                .build()
+                .also { focusRequest = it }
+            am.requestAudioFocus(req)
+        }
+    }
+
+    private fun abandonAudioFocus() {
+        runCatching {
+            val req = focusRequest ?: return
+            val am = context.getSystemService(AudioManager::class.java) ?: return
+            am.abandonAudioFocusRequest(req)
         }
     }
 }

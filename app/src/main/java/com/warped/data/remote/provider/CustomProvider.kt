@@ -60,13 +60,12 @@ class CustomProvider(
     private val multiUrlFetcher: MultiUrlFetcher? = null,
     private val webPageFetcher: WebPageFetcher? = null,
     private val advancedPreferences: AdvancedPreferences? = null,
+    private val unifiedToolExecutor: com.warped.data.agentic.UnifiedToolExecutor? = null,
 ) : LlmProvider {
     override val type = ProviderType.CUSTOM
     private val json = Json { ignoreUnknownKeys = true }
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(120, TimeUnit.SECONDS)
+    private val client = ProviderHttpClient.newBuilder()
         .apply {
             if (!apiKey.isNullOrBlank()) {
                 addInterceptor { chain ->
@@ -105,37 +104,39 @@ class CustomProvider(
         // against the configured chat completions path (unknown/custom
         // servers default to attempt-then-fallback per the locked
         // decision); unarmed turns keep the exact Retrofit path.
-        if (isLoopArmed(request.webOverride)) {
-            // Quick-task (remote-image-carry): compat rounds carry history
-            // images as `image_url` parts (shared K=3 rule).
+        val webArmed = isLoopArmed(request.webOverride)
+        val ddgRepo = ddg
+        val fetchAll = multiUrlFetcher
+        val net = webPageFetcher
+        val armTools = webArmed ||
+            (unifiedToolExecutor != null && ddgRepo != null && fetchAll != null && net != null) ||
+            (!request.documentBlock.isNullOrBlank() && ddgRepo != null && fetchAll != null && net != null)
+        if (armTools && ddgRepo != null && fetchAll != null && net != null) {
             val baseMessages = mapOpenAiHistory(
                 request.messages,
                 includeSystem = true,
                 sanitizeUser = { inputSanitizer?.sanitize(it) ?: it },
                 currentImages = request.images,
             )
-            val ddgRepo = ddg
-            val fetchAll = multiUrlFetcher
-            val net = webPageFetcher
-            if (ddgRepo != null && fetchAll != null && net != null) {
-                with(CompatToolLoop) {
-                    runTurn(
-                        client = client,
-                        json = json,
-                        postUrl = ApiUrls.endpoint(baseUrl, chatPath),
-                        modelId = modelId,
-                        baseMessages = baseMessages,
-                        request = request,
-                        ddg = ddgRepo,
-                        multiUrlFetcher = fetchAll,
-                        webPageFetcher = net,
-                        logTag = "Custom",
-                        onCallCreated = { currentCall = it },
-                        onCallCleared = { currentCall = null },
-                    )
-                }
-                return@flow
+            with(CompatToolLoop) {
+                runTurn(
+                    client = client,
+                    json = json,
+                    postUrl = ApiUrls.endpoint(baseUrl, chatPath),
+                    modelId = modelId,
+                    baseMessages = baseMessages,
+                    request = request,
+                    ddg = ddgRepo,
+                    multiUrlFetcher = fetchAll,
+                    webPageFetcher = net,
+                    logTag = "Custom",
+                    onCallCreated = { currentCall = it },
+                    onCallCleared = { currentCall = null },
+                    unifiedToolExecutor = unifiedToolExecutor,
+                    webToolsEnabled = webArmed,
+                )
             }
+            return@flow
         }
         postPlainTurn(request)
     }.flowOn(Dispatchers.IO)
@@ -207,6 +208,8 @@ class CustomProvider(
             } else {
                 emit(StreamToken.Error("HTTP ${response.code()}: ${response.message()}"))
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             emit(StreamToken.Error("Connection failed: ${e.message}"))
         }

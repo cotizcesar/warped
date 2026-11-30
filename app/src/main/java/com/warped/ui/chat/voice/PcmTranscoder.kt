@@ -183,14 +183,23 @@ object PcmTranscoder {
             }
             codec.start()
 
-            var actualRate = 0
-            var actualChannels = 0
-            // WR-02: never assume 16-bit shorts — resolve KEY_PCM_ENCODING
-            // once (format-changed, or lazily at the first output buffer
-            // when the codec reports buffers first) and reject anything
-            // else instead of misdecoding it as PCM_16BIT.
+            var actualRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+            } else 44_100
+            var actualChannels = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+            } else 1
             var actualEncoding = -1
-            val samples = mutableListOf<Short>()
+            // Primitive ShortArray buffer avoids boxing millions of Shorts (~105 MB OOM on 60s clips).
+            var pcmBuf = ShortArray(65_536)
+            var pcmLen = 0
+            fun appendSample(s: Short) {
+                if (pcmLen == pcmBuf.size) {
+                    pcmBuf = pcmBuf.copyOf(pcmBuf.size * 2)
+                }
+                pcmBuf[pcmLen++] = s
+            }
+            var earlyTruncated = false
             val bufferInfo = MediaCodec.BufferInfo()
             var inputEos = false
             var outputEos = false
@@ -224,53 +233,66 @@ object PcmTranscoder {
                             if (actualEncoding == -1) {
                                 actualEncoding = readPcmEncoding(codec)
                             }
-                            if (actualEncoding != AudioFormat.ENCODING_PCM_16BIT) {
-                                codec.releaseOutputBuffer(outIndex, false)
-                                throw TranscodeException(
-                                    "unsupported PCM encoding: $actualEncoding",
-                                )
-                            }
                             val dup = outBuf.duplicate().order(ByteOrder.LITTLE_ENDIAN)
                             dup.position(bufferInfo.offset)
                             dup.limit(bufferInfo.offset + bufferInfo.size)
-                            while (dup.remaining() >= 2) {
-                                samples.add(dup.short)
+                            when (actualEncoding) {
+                                AudioFormat.ENCODING_PCM_16BIT -> {
+                                    while (dup.remaining() >= 2) {
+                                        appendSample(dup.short)
+                                    }
+                                }
+                                AudioFormat.ENCODING_PCM_FLOAT -> {
+                                    while (dup.remaining() >= 4) {
+                                        val f = dup.float.coerceIn(-1f, 1f)
+                                        appendSample((f * Short.MAX_VALUE).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort())
+                                    }
+                                }
+                                else -> {
+                                    codec.releaseOutputBuffer(outIndex, false)
+                                    throw TranscodeException("unsupported PCM encoding: $actualEncoding")
+                                }
                             }
                         }
                         codec.releaseOutputBuffer(outIndex, false)
                         if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
                             outputEos = true
+                        } else {
+                            val rateSafe = actualRate.coerceAtLeast(8_000)
+                            val chSafe = actualChannels.coerceAtLeast(1)
+                            // Early-stop right past 30s (+0.5s margin) instead of decoding full 60s.
+                            val earlyLimit = (MAX_SECONDS * rateSafe + rateSafe / 2) * chSafe
+                            if (pcmLen >= earlyLimit) {
+                                earlyTruncated = !inputEos
+                                outputEos = true
+                            }
                         }
                     }
                     outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                        // Read the ACTUAL decoded format — never hardcode
-                        // the encoder's 44.1 kHz assumption (Pitfall 3).
                         val outFormat = codec.outputFormat
-                        actualRate = if (outFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
-                            outFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-                        } else 0
-                        actualChannels = if (outFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
-                            outFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
-                        } else 0
+                        if (outFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                            actualRate = outFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                        }
+                        if (outFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                            actualChannels = outFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                        }
                         if (outFormat.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
                             actualEncoding = outFormat.getInteger(MediaFormat.KEY_PCM_ENCODING)
                         }
                     }
                     outIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> {
                         if (inputEos) {
-                            // No more progress possible — avoid a hot spin.
-                            // WR-01: coroutine delay (never Thread.sleep in
-                            // a suspend function on Dispatchers.IO).
                             delay(2)
                         }
                     }
                 }
             }
-            if (samples.isEmpty()) throw TranscodeException("decoded zero samples")
+            if (pcmLen == 0) throw TranscodeException("decoded zero samples")
             val rate = if (actualRate > 0) actualRate else 44_100
             val channels = if (actualChannels > 0) actualChannels else 1
-            val mono = resampleTo16kMono(samples.toShortArray(), rate, channels)
-            val (capped, truncated) = truncateTo30s(mono)
+            val mono = resampleTo16kMono(pcmBuf.copyOf(pcmLen), rate, channels)
+            val (capped, capTruncated) = truncateTo30s(mono)
+            val truncated = earlyTruncated || capTruncated
             // WAV container (not raw PCM): the LiteRT-LM native
             // preprocessor decodes audioBytes with miniaudio, which
             // requires a file header (raw PCM fails as MA_INVALID_FILE).

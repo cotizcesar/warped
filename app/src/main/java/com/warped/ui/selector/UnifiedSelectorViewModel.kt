@@ -124,12 +124,32 @@ class UnifiedSelectorViewModel @Inject constructor(
         }
     }
 
-    fun selectRemote(endpoint: Endpoint) {
+    fun selectRemote(endpoint: Endpoint, onReady: (() -> Unit)? = null) {
         val modelId = endpoint.modelId ?: return
+        // Single-selection invariant: switching to a remote endpoint unloads/clears any local model
+        // so ChatViewModel routes to the remote endpoint instead of silently staying on local.
+        if (activeModelSelection.localSelection.value.modelId != null) {
+            runCatching { engineManager.unloadCurrent() }
+            activeModelSelection.disconnectLocal()
+        }
         activeModelSelection.selectRemote(modelId, endpoint.apiType, endpoint.id)
         viewModelScope.launch(coroutineExceptionHandler) {
-            endpointRepository.activateEndpoint(endpoint.id)
+            runCatching { endpointRepository.activateEndpoint(endpoint.id) }
+            onReady?.invoke()
         }
+    }
+
+    fun selectLocalForChat(model: LocalModel) {
+        activeModelSelection.clearRemote()
+        activeModelSelection.selectLocalPending(model.filePath)
+    }
+
+    fun pauseDownload(modelId: String) {
+        modelDownloadManager.pauseDownload(modelId)
+    }
+
+    fun resumeDownload(modelId: String) {
+        modelDownloadManager.resumeDownload(modelId)
     }
 
     /**
@@ -147,7 +167,7 @@ class UnifiedSelectorViewModel @Inject constructor(
             _uiState.update { it.copy(isFetchingEndpointModels = true) }
             val result = EndpointFormActions.fetchModels(
                 endpointProbe, context, state.formPresetId, state.formUrl, state.formApiType,
-                state.formApiKey, state.editingEndpointId,
+                state.formApiKey, state.editingEndpointId, state.formLmStudioMode,
             )
             _uiState.update {
                 it.copy(
@@ -166,7 +186,8 @@ class UnifiedSelectorViewModel @Inject constructor(
         viewModelScope.launch(coroutineExceptionHandler) {
             _uiState.update { it.copy(formTest = EndpointFormTest.Running) }
             val result = EndpointFormActions.testConnection(
-                endpointProbe, state.formUrl, state.formApiType, state.formApiKey, state.editingEndpointId,
+                endpointProbe, state.formUrl, state.formApiType, state.formApiKey,
+                state.editingEndpointId, state.formLmStudioMode,
             )
             _uiState.update { it.copy(formTest = result) }
         }
@@ -235,8 +256,14 @@ class UnifiedSelectorViewModel @Inject constructor(
     fun deleteModel(model: LocalModel) {
         viewModelScope.launch(coroutineExceptionHandler) {
             try {
-                if (_uiState.value.connectedLocalModelId == model.filePath) {
-                    disconnectLocal()
+                if (activeModelSelection.localSelection.value.modelId == model.filePath ||
+                    _uiState.value.connectedLocalModelId == model.filePath
+                ) {
+                    withContext(Dispatchers.IO) {
+                        runCatching { engineManager.unloadNow() }
+                    }
+                    activeModelSelection.disconnectLocal()
+                    refreshActiveBackend()
                 }
                 modelImportManager.deleteModel(model)
                 // Same ghost-card guard as ModelsViewModel.deleteModel.
@@ -359,10 +386,6 @@ class UnifiedSelectorViewModel @Inject constructor(
     }
 
     fun editEndpoint(endpoint: Endpoint) {
-        val hasKey = apiKeyStore.getKey(endpoint.id)?.let { key ->
-            key.fill('0')
-            true
-        } ?: false
         val fields = EndpointFormLogic.fieldsForEdit(endpoint)
         _uiState.update {
             it.copy(
@@ -375,12 +398,21 @@ class UnifiedSelectorViewModel @Inject constructor(
                 formLmStudioMode = fields.lmStudioMode,
                 formModelId = fields.modelId,
                 formApiKey = "",
-                hasSavedApiKey = hasKey,
+                hasSavedApiKey = false,
                 formFieldError = null,
                 formTest = EndpointFormTest.Idle,
                 availableEndpointModels = emptyList(),
                 availableEndpointModelsData = emptyList(),
             )
+        }
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val hasKey = apiKeyStore.getKey(endpoint.id)?.let { key ->
+                key.fill('0')
+                true
+            } ?: false
+            _uiState.update { state ->
+                if (state.editingEndpointId == endpoint.id) state.copy(hasSavedApiKey = hasKey) else state
+            }
         }
     }
 
@@ -405,6 +437,15 @@ class UnifiedSelectorViewModel @Inject constructor(
                 val savedId = endpointRepository.saveEndpoint(endpoint)
                 if (state.formApiKey.isNotBlank()) {
                     apiKeyStore.storeKey(savedId, state.formApiKey.trim().toCharArray())
+                }
+                // Keep ActiveModelSelection in sync if the edited endpoint is currently active.
+                if (activeModelSelection.remoteSelection.value.endpointId == savedId) {
+                    val updatedModel = endpoint.modelId
+                    if (updatedModel != null) {
+                        activeModelSelection.selectRemote(updatedModel, resolvedApiType, savedId)
+                    } else {
+                        activeModelSelection.clearRemote()
+                    }
                 }
                 _uiState.update { it.copy(isEditingEndpoint = false, editingEndpointId = null, formApiKey = "", error = null) }
             } catch (e: Exception) {

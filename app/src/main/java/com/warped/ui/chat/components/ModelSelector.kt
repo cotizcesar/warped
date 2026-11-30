@@ -108,10 +108,13 @@ fun ModelSelectorSheet(
                     contentPadding = PaddingValues(vertical = 4.dp)
                 ) {
                     items(localModels, key = { it.filePath }) { model ->
+                        val pill = if (model.filePath.endsWith(".gguf", ignoreCase = true) ||
+                            model.modelFormat.equals("GGUF", ignoreCase = true)
+                        ) "GGUF" else "LiteRT-LM"
                         ModelRow(
                             title = model.name,
                             subtitle = model.sizeBytes.humanReadableSize(),
-                            typePill = "LiteRT-LM",
+                            typePill = pill,
                             isSelected = selectedModelId == model.filePath,
                             onClick = {
                                 onModelSelected(model.filePath, ProviderType.LITE_RT_LM, null)
@@ -122,7 +125,8 @@ fun ModelSelectorSheet(
                 }
             }
 
-            if (endpoints.isNotEmpty()) {
+            val usableEndpoints = endpoints.filter { !it.modelId.isNullOrBlank() }
+            if (usableEndpoints.isNotEmpty()) {
                 if (localModels.isNotEmpty()) {
                     HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
                 }
@@ -131,31 +135,29 @@ fun ModelSelectorSheet(
                     modifier = Modifier.heightIn(max = 320.dp),
                     contentPadding = PaddingValues(vertical = 4.dp)
                 ) {
-                    items(endpoints, key = { it.id }) { endpoint ->
-                        val modelId = endpoint.modelId
-                        if (modelId != null) {
-                            val models = endpointModels[endpoint.id].orEmpty()
-                            val subtitle = if (models.isNotEmpty()) {
-                                "${models.take(3).joinToString(", ")}${if (models.size > 3) "…" else ""}"
-                            } else {
-                                endpoint.url
-                            }
-                            ModelRow(
-                                title = endpoint.name,
-                                subtitle = subtitle,
-                                typePill = "Net",
-                                isSelected = selectedModelId == modelId && selectedProvider == endpoint.apiType,
-                                onClick = {
-                                    onModelSelected(modelId, endpoint.apiType, endpoint.id)
-                                    onDismiss()
-                                }
-                            )
+                    items(usableEndpoints, key = { it.id }) { endpoint ->
+                        val modelId = endpoint.modelId!!
+                        val models = endpointModels[endpoint.id].orEmpty()
+                        val subtitle = if (models.isNotEmpty()) {
+                            "${models.take(3).joinToString(", ")}${if (models.size > 3) "…" else ""}"
+                        } else {
+                            endpoint.url
                         }
+                        ModelRow(
+                            title = endpoint.name,
+                            subtitle = subtitle,
+                            typePill = "Net",
+                            isSelected = selectedModelId == modelId && selectedProvider == endpoint.apiType,
+                            onClick = {
+                                onModelSelected(modelId, endpoint.apiType, endpoint.id)
+                                onDismiss()
+                            }
+                        )
                     }
                 }
             }
 
-            if (localModels.isEmpty() && endpoints.isEmpty()) {
+            if (localModels.isEmpty() && usableEndpoints.isEmpty()) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()

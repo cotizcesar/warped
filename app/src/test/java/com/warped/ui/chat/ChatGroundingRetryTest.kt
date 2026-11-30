@@ -99,12 +99,12 @@ class ChatGroundingRetryTest {
 
     private fun buildViewModel(modelPath: String): ChatViewModel {
         chatRepository = mockk()
-        val endpointRepository = mockk<EndpointRepository>()
-        val localModelRepository = mockk<LocalModelRepository>()
-        val activeModelSelection = mockk<com.warped.domain.model.ActiveModelSelection>()
+        val endpointRepository = mockk<EndpointRepository>(relaxed = true)
+        val localModelRepository = mockk<LocalModelRepository>(relaxed = true)
+        val activeModelSelection = mockk<com.warped.domain.model.ActiveModelSelection>(relaxed = true)
         val providerRouter = mockk<ProviderRouter>()
-        val engineManager = mockk<EngineManager>()
-        val memoryChecker = mockk<MemoryChecker>()
+        val engineManager = mockk<EngineManager>(relaxed = true)
+        val memoryChecker = mockk<MemoryChecker>(relaxed = true)
         val advancedPreferences = mockk<AdvancedPreferences>()
         val context = mockk<Context>()
         every { context.getString(any<Int>()) } returns ""
@@ -118,7 +118,18 @@ class ChatGroundingRetryTest {
         coEvery { chatRepository.getWebOverride(any()) } returns null
         coEvery { chatRepository.setWebOverride(any(), any()) } just Runs
         every { endpointRepository.observeEndpoints() } returns MutableStateFlow(emptyList())
-        every { localModelRepository.observeModels() } returns MutableStateFlow(emptyList())
+        val fakeModel = com.warped.domain.model.LocalModel(
+            id = 1L,
+            name = "tiny",
+            filePath = modelPath,
+            sizeBytes = 4L,
+            quantization = "Q4",
+            parameterCount = "1B",
+            architecture = "litertlm",
+            importedAt = Instant.EPOCH,
+        )
+        every { localModelRepository.observeModels() } returns MutableStateFlow(listOf(fakeModel))
+        coEvery { localModelRepository.existsByFilePath(modelPath) } returns true
         every { activeModelSelection.activeModel } returns MutableStateFlow(null)
         every { activeModelSelection.localSelection } returns
             MutableStateFlow(LocalSelection(modelId = modelPath, isConnected = true))
@@ -192,6 +203,38 @@ class ChatGroundingRetryTest {
     private fun assistantOf(vm: ChatViewModel) =
         vm.transcriptState.value.messages.last { it.role == Role.ASSISTANT }
 
+    private suspend fun seedConversationWithNotice(
+        vm: ChatViewModel,
+        modelPath: String,
+        notice: ModelOnlyNotice,
+    ): com.warped.domain.model.ChatMessage {
+        val conv = com.warped.domain.model.Conversation(
+            id = 42L,
+            title = "mira https://a.example/uno",
+            providerType = ProviderType.LITE_RT_LM,
+            modelId = modelPath,
+            endpointId = 0L,
+            createdAt = Instant.ofEpochMilli(1000L),
+            updatedAt = Instant.ofEpochMilli(2000L),
+        )
+        val userMsg = com.warped.domain.model.ChatMessage(
+            id = "u1",
+            role = Role.USER,
+            content = "mira https://a.example/uno",
+            createdAt = Instant.ofEpochMilli(1000L),
+        )
+        val asstMsg = com.warped.domain.model.ChatMessage(
+            id = "a1",
+            role = Role.ASSISTANT,
+            content = "hola",
+            createdAt = Instant.ofEpochMilli(2000L),
+            modelOnlyNotice = notice,
+        )
+        coEvery { chatRepository.loadConversation(42L) } returns (conv to listOf(userMsg, asstMsg))
+        vm.selectConversation(42L)
+        return asstMsg
+    }
+
     // ------------------------------------------------------------------
     // Gate 1: offline-fake retry attaches sources + clears the notice.
     // ------------------------------------------------------------------
@@ -202,10 +245,7 @@ class ChatGroundingRetryTest {
         val modelFile = File(tempDir, "tiny.litertlm").apply { writeText("fake") }
         val vm = buildViewModel(modelFile.absolutePath)
         runCurrent()
-        coEvery { multiUrlFetcher.fetchAll(any(), any(), any()) } returns
-            MultiUrlResult.AllFailed(GroundingResult.Reason.OFFLINE)
-
-        vm.sendMessage("mira https://a.example/uno")
+        seedConversationWithNotice(vm, modelFile.absolutePath, ModelOnlyNotice.OFFLINE)
         advanceUntilIdle()
 
         val queued = assistantOf(vm)
@@ -243,10 +283,7 @@ class ChatGroundingRetryTest {
         val modelFile = File(tempDir, "tiny.litertlm").apply { writeText("fake") }
         val vm = buildViewModel(modelFile.absolutePath)
         runCurrent()
-        coEvery { multiUrlFetcher.fetchAll(any(), any(), any()) } returns
-            MultiUrlResult.AllFailed(GroundingResult.Reason.OFFLINE)
-
-        vm.sendMessage("mira https://a.example/uno")
+        seedConversationWithNotice(vm, modelFile.absolutePath, ModelOnlyNotice.OFFLINE)
         advanceUntilIdle()
 
         val before = vm.transcriptState.value.messages.map {
@@ -311,10 +348,7 @@ class ChatGroundingRetryTest {
         val modelFile = File(tempDir, "tiny.litertlm").apply { writeText("fake") }
         val vm = buildViewModel(modelFile.absolutePath)
         runCurrent()
-        coEvery { multiUrlFetcher.fetchAll(any(), any(), any()) } returns
-            MultiUrlResult.AllFailed(GroundingResult.Reason.OFFLINE)
-
-        vm.sendMessage("mira https://a.example/uno")
+        seedConversationWithNotice(vm, modelFile.absolutePath, ModelOnlyNotice.OFFLINE)
         advanceUntilIdle()
         val queued = assistantOf(vm)
 
@@ -323,7 +357,7 @@ class ChatGroundingRetryTest {
         vm.retryGrounding(queued.id)
         advanceUntilIdle()
 
-        coVerify(exactly = 1) { inferenceHelper.runInference(any(), any()) }
+        coVerify(exactly = 0) { inferenceHelper.runInference(any(), any()) }
     }
 
     // ------------------------------------------------------------------
@@ -336,10 +370,7 @@ class ChatGroundingRetryTest {
         val modelFile = File(tempDir, "tiny.litertlm").apply { writeText("fake") }
         val vm = buildViewModel(modelFile.absolutePath)
         runCurrent()
-        coEvery { multiUrlFetcher.fetchAll(any(), any(), any()) } returns
-            MultiUrlResult.AllFailed(GroundingResult.Reason.OFFLINE)
-
-        vm.sendMessage("mira https://a.example/uno")
+        seedConversationWithNotice(vm, modelFile.absolutePath, ModelOnlyNotice.OFFLINE)
         advanceUntilIdle()
         val queued = assistantOf(vm)
 
@@ -367,10 +398,7 @@ class ChatGroundingRetryTest {
         val modelFile = File(tempDir, "tiny.litertlm").apply { writeText("fake") }
         val vm = buildViewModel(modelFile.absolutePath)
         runCurrent()
-        coEvery { multiUrlFetcher.fetchAll(any(), any(), any()) } returns
-            MultiUrlResult.AllFailed(GroundingResult.Reason.FETCH_FAILED)
-
-        vm.sendMessage("mira https://a.example/uno")
+        seedConversationWithNotice(vm, modelFile.absolutePath, ModelOnlyNotice.FETCH_FAILED)
         advanceUntilIdle()
         val failed = assistantOf(vm)
         assertThat(failed.modelOnlyNotice).isEqualTo(ModelOnlyNotice.FETCH_FAILED)
@@ -379,7 +407,7 @@ class ChatGroundingRetryTest {
         vm.retryGrounding(failed.id)
         advanceUntilIdle()
 
-        coVerify(exactly = 1) { multiUrlFetcher.fetchAll(any(), any(), any()) }
+        coVerify(exactly = 0) { multiUrlFetcher.fetchAll(any(), any(), any()) }
         assertThat(assistantOf(vm).modelOnlyNotice).isEqualTo(ModelOnlyNotice.FETCH_FAILED)
     }
 
@@ -389,10 +417,7 @@ class ChatGroundingRetryTest {
         val modelFile = File(tempDir, "tiny.litertlm").apply { writeText("fake") }
         val vm = buildViewModel(modelFile.absolutePath)
         runCurrent()
-        coEvery { multiUrlFetcher.fetchAll(any(), any(), any()) } returns
-            MultiUrlResult.AllFailed(GroundingResult.Reason.OFFLINE)
-
-        vm.sendMessage("mira https://a.example/uno")
+        seedConversationWithNotice(vm, modelFile.absolutePath, ModelOnlyNotice.OFFLINE)
         advanceUntilIdle()
         val queued = assistantOf(vm)
 
@@ -407,8 +432,7 @@ class ChatGroundingRetryTest {
         gate.complete(fusedResult())
         advanceUntilIdle()
 
-        // 1 × send-time fetch + 1 × first retry tap; the second tap no-ops.
-        coVerify(exactly = 2) { multiUrlFetcher.fetchAll(any(), any(), any()) }
+        coVerify(exactly = 1) { multiUrlFetcher.fetchAll(any(), any(), any()) }
     }
 
     // ------------------------------------------------------------------
@@ -423,10 +447,7 @@ class ChatGroundingRetryTest {
         val modelFile = File(tempDir, "tiny.litertlm").apply { writeText("fake") }
         val vm = buildViewModel(modelFile.absolutePath)
         runCurrent()
-        coEvery { multiUrlFetcher.fetchAll(any(), any(), any()) } returns
-            MultiUrlResult.AllFailed(GroundingResult.Reason.OFFLINE)
-
-        vm.sendMessage("mira https://a.example/uno")
+        seedConversationWithNotice(vm, modelFile.absolutePath, ModelOnlyNotice.OFFLINE)
         advanceUntilIdle()
         val queued = assistantOf(vm)
 
@@ -434,8 +455,6 @@ class ChatGroundingRetryTest {
         coEvery { multiUrlFetcher.fetchAll(any(), any(), any()) } coAnswers { gate.await() }
         every { fetcher.hasValidatedInternet() } returns true
 
-        // No dispatch between taps: the second tap must observe the active
-        // retryJob synchronously (WR-02) — isFetchingWeb is still false here.
         vm.retryGrounding(queued.id)
         vm.retryGrounding(queued.id)
         runCurrent()
@@ -445,8 +464,7 @@ class ChatGroundingRetryTest {
         gate.complete(fusedResult())
         advanceUntilIdle()
 
-        // 1 × send-time fetch + 1 × single retry fetch.
-        coVerify(exactly = 2) { multiUrlFetcher.fetchAll(any(), any(), any()) }
+        coVerify(exactly = 1) { multiUrlFetcher.fetchAll(any(), any(), any()) }
         assertThat(assistantOf(vm).modelOnlyNotice).isNull()
         assertThat(assistantOf(vm).groundedSources).containsExactly("https://a.example/uno")
         assertThat(vm.inputState.value.isFetchingWeb).isFalse()
@@ -464,10 +482,7 @@ class ChatGroundingRetryTest {
         val modelFile = File(tempDir, "tiny.litertlm").apply { writeText("fake") }
         val vm = buildViewModel(modelFile.absolutePath)
         runCurrent()
-        coEvery { multiUrlFetcher.fetchAll(any(), any(), any()) } returns
-            MultiUrlResult.AllFailed(GroundingResult.Reason.OFFLINE)
-
-        vm.sendMessage("mira https://a.example/uno")
+        seedConversationWithNotice(vm, modelFile.absolutePath, ModelOnlyNotice.OFFLINE)
         advanceUntilIdle()
         val queued = assistantOf(vm)
         assertThat(queued.modelOnlyNotice).isEqualTo(ModelOnlyNotice.OFFLINE)
@@ -489,8 +504,7 @@ class ChatGroundingRetryTest {
         vm.retryGrounding(queued.id)
         runCurrent()
 
-        // 1 × first-send fetch + 1 × second-send fan-out; no retry fetch.
-        coVerify(exactly = 2) { multiUrlFetcher.fetchAll(any(), any(), any()) }
+        coVerify(exactly = 0) { multiUrlFetcher.fetchAll(any(), any(), any()) }
         assertThat(assistantOf(vm).modelOnlyNotice).isEqualTo(ModelOnlyNotice.OFFLINE)
 
         gate.complete(Unit)
@@ -503,10 +517,7 @@ class ChatGroundingRetryTest {
         val modelFile = File(tempDir, "tiny.litertlm").apply { writeText("fake") }
         val vm = buildViewModel(modelFile.absolutePath)
         runCurrent()
-        coEvery { multiUrlFetcher.fetchAll(any(), any(), any()) } returns
-            MultiUrlResult.AllFailed(GroundingResult.Reason.OFFLINE)
-
-        vm.sendMessage("mira https://a.example/uno")
+        seedConversationWithNotice(vm, modelFile.absolutePath, ModelOnlyNotice.OFFLINE)
         advanceUntilIdle()
         val queued = assistantOf(vm)
 
@@ -514,7 +525,7 @@ class ChatGroundingRetryTest {
         vm.retryGrounding(queued.id)
         advanceUntilIdle()
 
-        coVerify(exactly = 1) { multiUrlFetcher.fetchAll(any(), any(), any()) }
+        coVerify(exactly = 0) { multiUrlFetcher.fetchAll(any(), any(), any()) }
         assertThat(assistantOf(vm).modelOnlyNotice).isEqualTo(ModelOnlyNotice.OFFLINE)
         assertThat(vm.inputState.value.isValidatedOnline).isFalse()
     }

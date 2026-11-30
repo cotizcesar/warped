@@ -26,10 +26,15 @@ class MemoryChecker @Inject constructor(
         val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
         val memInfo = ActivityManager.MemoryInfo()
         activityManager.getMemoryInfo(memInfo)
+        val usedPct = if (memInfo.totalMem > 0L) {
+            ((1.0 - memInfo.availMem.toDouble() / memInfo.totalMem) * 100).toInt().coerceIn(0, 100)
+        } else {
+            0
+        }
         return MemoryInfo(
             availableBytes = memInfo.availMem,
             totalBytes = memInfo.totalMem,
-            usedPercent = ((1.0 - memInfo.availMem.toDouble() / memInfo.totalMem) * 100).toInt()
+            usedPercent = usedPct
         )
     }
 
@@ -61,7 +66,7 @@ class MemoryChecker @Inject constructor(
      */
     fun canLoadModel(modelSizeBytes: Long, reclaimableModelBytes: Long): Boolean {
         val info = getMemoryInfo()
-        val reclaimed = (reclaimableModelBytes.coerceAtLeast(0) * RESIDENT_FRACTION).toLong()
+        val reclaimed = reclaimableBytes(info.totalBytes, reclaimableModelBytes)
         return fitsInMemory(modelSizeBytes, info.availableBytes + reclaimed, reserveFor(info.totalBytes, modelSizeBytes))
     }
 
@@ -71,9 +76,19 @@ class MemoryChecker @Inject constructor(
      */
     fun isLowRamDevice(): Boolean = LowRamDevice.isLowRam(context)
 
-    fun shouldWarn(modelSizeBytes: Long): Boolean {
+    fun shouldWarn(modelSizeBytes: Long): Boolean = shouldWarn(modelSizeBytes, 0L)
+
+    fun shouldWarn(modelSizeBytes: Long, reclaimableModelBytes: Long): Boolean {
         val memInfo = getMemoryInfo()
-        return modelSizeBytes > memInfo.availableBytes * 0.6
+        val reserve = reserveFor(memInfo.totalBytes, modelSizeBytes)
+        val estimatedNeed = (modelSizeBytes * RESIDENT_FRACTION).toLong() + reserve
+        val effectiveAvail = memInfo.availableBytes + reclaimableBytes(memInfo.totalBytes, reclaimableModelBytes)
+        return estimatedNeed > (effectiveAvail * WARN_HEADROOM_FRACTION).toLong()
+    }
+
+    private fun reclaimableBytes(totalBytes: Long, reclaimableModelBytes: Long): Long {
+        if (reclaimableModelBytes <= 0L) return 0L
+        return (reclaimableModelBytes * RESIDENT_FRACTION).toLong() + reserveFor(totalBytes, reclaimableModelBytes)
     }
 
     companion object {
@@ -82,6 +97,7 @@ class MemoryChecker @Inject constructor(
         /** Low-RAM devices run the ULTRA_LOW preset (≤1024 ctx) — far smaller KV cache. */
         private const val LOW_RAM_KV_RESERVE_BYTES = 256L * 1024L * 1024L
         private const val HEADROOM_FRACTION = 0.9
+        private const val WARN_HEADROOM_FRACTION = 0.8
         private const val LOW_RAM_TOTAL_BYTES = LowRamDevice.LOW_RAM_TOTAL_BYTES
 
         private const val MIN_KV_RESERVE_BYTES = 128L * 1024L * 1024L

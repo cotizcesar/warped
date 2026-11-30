@@ -28,6 +28,10 @@ class GenerationService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Android 12+ requires EVERY startForegroundService() call to be matched
+        // by startForeground() inside the service, even when the turn ended
+        // milliseconds later (e.g. fast low-RAM rejection). Always promote first,
+        // then stop cleanly if no turn is active anymore.
         try {
             val notification = buildNotification(this)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -38,7 +42,12 @@ class GenerationService : Service() {
         } catch (e: Exception) {
             // e.g. ForegroundServiceStartNotAllowedException: never crash a turn.
             Timber.w(e, "GenerationService: could not enter foreground")
-            stopSelf()
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        if (intent?.action == ACTION_STOP || !GenerationKeepAlive.hasActiveTurns) {
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+            stopSelf(startId)
         }
         return START_NOT_STICKY
     }
@@ -57,6 +66,7 @@ class GenerationService : Service() {
     }
 
     companion object {
+        const val ACTION_STOP = "com.warped.action.STOP_GENERATION_SERVICE"
         const val CHANNEL_ID = "generation"
         const val NOTIFICATION_ID = 3000
 

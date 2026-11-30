@@ -1,7 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
-    <!-- Only generated images are shareable -->
+    <!-- Only generated images and generated audio clips are shareable -->
     <files-path name="generated_images" path="imagegen/out/" />
+    <files-path name="generated_voice" path="voicegen/out/" />
+    <files-path name="generated_music" path="musicgen/out/" />
     <!-- Camera capture for photo templates (temporary, cache only) -->
     <cache-path name="camera" path="camera/" />
+    <!-- Temporary image shares and remixes from chat viewer -->
+    <cache-path name="shared" path="shared/" />
 </paths>

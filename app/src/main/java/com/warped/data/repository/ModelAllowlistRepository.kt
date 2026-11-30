@@ -110,7 +110,16 @@ data class AllowlistedModel(
      *
      * Back-compat: absent → false.
      */
-    val recommended: Boolean = false
+    val recommended: Boolean = false,
+    /**
+     * Empirically verified optimal inference backend ("cpu" or "gpu").
+     * Device benchmarks on Pixel 8 (Mali-G715 + Tensor G3, 8 GB RAM) showed
+     * XNNPACK CPU is faster and uses 0.6–1.1 GB less RAM than the OpenCL GPU
+     * delegate for several models (e.g. Gemma 4 E2B/E4B, Gemma 3 1B, LFM 2.5
+     * 1.2B, Qwen 2.5 Coder 1.5B), while GPU wins on others (LFM2 700M,
+     * Ministral 3 3B, Qwen 3.5 0.8B). Absent/blank → auto probe.
+     */
+    val preferredBackend: String? = null
 ) {
     /**
      * Locale-aware coming-soon reason: Spanish note on es locales,
@@ -142,18 +151,18 @@ private data class ModelAllowlistFile(
     val models: List<AllowlistedModel> = emptyList()
 )
 
+private val allowlistJson = Json {
+    ignoreUnknownKeys = true
+    isLenient = true
+    coerceInputValues = true
+}
+
 /**
  * Pure (Android-free) parser for the allowlist asset — unit-testable on the JVM.
  * Unknown keys are ignored so future Gallery-schema additions don't break parsing.
  */
-fun parseModelAllowlist(raw: String): List<AllowlistedModel> {
-    val json = Json {
-        ignoreUnknownKeys = true
-        isLenient = true
-        coerceInputValues = true
-    }
-    return json.decodeFromString<ModelAllowlistFile>(raw).models
-}
+fun parseModelAllowlist(raw: String): List<AllowlistedModel> =
+    allowlistJson.decodeFromString<ModelAllowlistFile>(raw).models
 
 @Singleton
 class ModelAllowlistRepository @Inject constructor(
@@ -172,11 +181,29 @@ class ModelAllowlistRepository @Inject constructor(
         }
     }
 
+    private val byName: Map<String, AllowlistedModel> by lazy {
+        buildMap(models.size) {
+            for (m in models) putIfAbsent(m.name.lowercase(java.util.Locale.ROOT), m)
+        }
+    }
+
+    private val byModelFile: Map<String, AllowlistedModel> by lazy {
+        buildMap(models.size) {
+            for (m in models) putIfAbsent(m.modelFile.lowercase(java.util.Locale.ROOT), m)
+        }
+    }
+
+    private val byDownloadId: Map<String, AllowlistedModel> by lazy {
+        buildMap(models.size) {
+            for (m in models) putIfAbsent("${m.repoSlug}/${m.modelFile}".lowercase(java.util.Locale.ROOT), m)
+        }
+    }
+
     fun findByName(name: String): AllowlistedModel? =
-        models.firstOrNull { it.name.equals(name, ignoreCase = true) }
+        byName[name.lowercase(java.util.Locale.ROOT)]
 
     fun findByModelFile(fileName: String): AllowlistedModel? =
-        models.firstOrNull { it.modelFile.equals(fileName, ignoreCase = true) }
+        byModelFile[fileName.lowercase(java.util.Locale.ROOT)]
 
     /**
      * Reverse download-id lookup (`repoSlug/modelFile`, see
@@ -185,7 +212,7 @@ class ModelAllowlistRepository @Inject constructor(
      * stem. Null for imports (no catalog entry).
      */
     fun findByDownloadId(downloadId: String): AllowlistedModel? =
-        models.firstOrNull { "${it.repoSlug}/${it.modelFile}".equals(downloadId, ignoreCase = true) }
+        byDownloadId[downloadId.lowercase(java.util.Locale.ROOT)]
 
     /** True only if thinking was verified for this model on 0.17.x Android. */
     fun supportsThinking(name: String): Boolean =
@@ -236,6 +263,13 @@ class ModelAllowlistRepository @Inject constructor(
                 audio = entry.capabilities.audio
             )
         }
-        return model.capabilities.copy(reasoning = false)
+        // Fail closed for unlisted models (.gguf, .litertlm, .task): never advertise
+        // unverified Vision/Audio/Tools/Thinking capabilities that crash natively.
+        return com.warped.domain.model.ModelCapabilities(
+            vision = false,
+            reasoning = false,
+            tools = false,
+            audio = false,
+        )
     }
 }

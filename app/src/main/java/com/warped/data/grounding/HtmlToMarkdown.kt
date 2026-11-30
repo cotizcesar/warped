@@ -24,6 +24,8 @@ import org.jsoup.nodes.TextNode
  */
 object HtmlToMarkdown {
 
+    private const val MAX_DEPTH = 64
+
     fun convert(html: String, url: String, budget: Int): String {
         if (html.isBlank()) return ""
         val safeBudget = budget.coerceAtLeast(HtmlToTextExtractor.TRUNCATION_MARKER.length + 1)
@@ -73,18 +75,23 @@ object HtmlToMarkdown {
         return if (lastNewline > 0) text.take(lastNewline) else text.take(budget)
     }
 
-    private fun renderBlock(el: Element, out: StringBuilder) {
+    private fun renderBlock(el: Element, out: StringBuilder, depth: Int = 0) {
+        if (depth >= MAX_DEPTH) {
+            val t = el.text().trim()
+            if (t.isNotEmpty()) out.append(t).append("\n\n")
+            return
+        }
         when (el.tagName().lowercase()) {
             "h1", "h2", "h3", "h4", "h5", "h6" -> {
                 val level = el.tagName()[1].digitToInt()
-                out.append("#".repeat(level)).append(" ").append(inlineText(el).trim()).append("\n\n")
+                out.append("#".repeat(level)).append(" ").append(inlineText(el, depth + 1).trim()).append("\n\n")
             }
             "p", "div", "section", "article", "header", "main" -> {
                 // Recurse so nested lists/tables/headings keep structure;
                 // plain inline content falls back to a paragraph.
                 val childBlocks = el.children()
                 if (childBlocks.isEmpty()) {
-                    val t = inlineText(el).trim()
+                    val t = inlineText(el, depth + 1).trim()
                     if (t.isNotEmpty()) out.append(t).append("\n\n")
                 } else {
                     val inline = StringBuilder()
@@ -94,9 +101,9 @@ object HtmlToMarkdown {
                                 out.append(inline.toString().trim()).append("\n\n")
                                 inline.clear()
                             }
-                            renderBlock(child, out)
+                            renderBlock(child, out, depth + 1)
                         } else {
-                            appendInline(child, inline)
+                            appendInline(child, inline, depth + 1)
                         }
                     }
                     if (inline.isNotBlank()) out.append(inline.toString().trim()).append("\n\n")
@@ -108,7 +115,7 @@ object HtmlToMarkdown {
             "ul" -> {
                 for (li in el.children()) {
                     if (li.tagName().equals("li", ignoreCase = true)) {
-                        out.append("- ").append(inlineText(li).trim()).append("\n")
+                        out.append("- ").append(inlineText(li, depth + 1).trim()).append("\n")
                     }
                 }
                 out.append("\n")
@@ -117,12 +124,12 @@ object HtmlToMarkdown {
                 var n = 1
                 for (li in el.children()) {
                     if (li.tagName().equals("li", ignoreCase = true)) {
-                        out.append("${n++}. ").append(inlineText(li).trim()).append("\n")
+                        out.append("${n++}. ").append(inlineText(li, depth + 1).trim()).append("\n")
                     }
                 }
                 out.append("\n")
             }
-            "li" -> out.append("- ").append(inlineText(el).trim()).append("\n\n")
+            "li" -> out.append("- ").append(inlineText(el, depth + 1).trim()).append("\n\n")
             "pre" -> {
                 val code = el.selectFirst("code") ?: el
                 val lang = languageHint(code)
@@ -130,9 +137,9 @@ object HtmlToMarkdown {
                 out.append("```").append(lang).append("\n")
                     .append(raw.trim()).append("\n```\n\n")
             }
-            "table" -> renderTable(el, out)
+            "table" -> renderTable(el, out, depth + 1)
             "blockquote" -> {
-                val t = inlineText(el).trim()
+                val t = inlineText(el, depth + 1).trim()
                 if (t.isNotEmpty()) {
                     for (line in t.split("\n")) {
                         val trimmed = line.trim()
@@ -150,11 +157,11 @@ object HtmlToMarkdown {
             // Phrasing content as a direct body/block child (e.g. adjacent
             // `<a>` elements): preserve link targets, don't unwrap to text.
             "a" -> {
-                val rendered = renderLink(el)
+                val rendered = renderLink(el, depth + 1)
                 if (rendered.isNotEmpty()) out.append(rendered).append("\n\n")
             }
             "span", "code", "b", "strong", "i", "em", "small", "label" -> {
-                val t = inlineText(el).trim()
+                val t = inlineText(el, depth + 1).trim()
                 if (t.isNotEmpty()) out.append(t).append("\n\n")
             }
             else -> {
@@ -162,19 +169,19 @@ object HtmlToMarkdown {
                 // otherwise emit inline text.
                 val blocks = el.children().filter { isBlockTag(it.tagName()) }
                 if (blocks.isEmpty()) {
-                    val t = inlineText(el).trim()
+                    val t = inlineText(el, depth + 1).trim()
                     if (t.isNotEmpty()) out.append(t).append("\n\n")
                 } else {
-                    for (child in el.children()) renderBlockOrInline(child, out)
+                    for (child in el.children()) renderBlockOrInline(child, out, depth + 1)
                 }
             }
         }
     }
 
-    private fun renderBlockOrInline(el: Element, out: StringBuilder) {
-        if (isBlockTag(el.tagName())) renderBlock(el, out)
+    private fun renderBlockOrInline(el: Element, out: StringBuilder, depth: Int) {
+        if (isBlockTag(el.tagName())) renderBlock(el, out, depth)
         else {
-            val t = inlineText(el).trim()
+            val t = inlineText(el, depth + 1).trim()
             if (t.isNotEmpty()) out.append(t).append("\n\n")
         }
     }
@@ -195,11 +202,11 @@ object HtmlToMarkdown {
         return ""
     }
 
-    private fun renderTable(table: Element, out: StringBuilder) {
+    private fun renderTable(table: Element, out: StringBuilder, depth: Int) {
         val rows = table.select("tr")
         if (rows.isEmpty()) return
         val cells = rows.map { row ->
-            row.select("th, td").map { inlineText(it).trim().replace("|", "\\|") }
+            row.select("th, td").map { inlineText(it, depth + 1).trim().replace("|", "\\|") }
         }.filter { it.isNotEmpty() }
         if (cells.isEmpty()) return
         val width = cells.maxOf { it.size }
@@ -216,8 +223,8 @@ object HtmlToMarkdown {
 
     /** `[text](url)` for http(s) targets, bare text otherwise. Shared by
      * inline rendering and top-level `<a>` blocks. */
-    private fun renderLink(el: Element): String {
-        val text = inlineText(el).trim()
+    private fun renderLink(el: Element, depth: Int): String {
+        val text = inlineText(el, depth + 1).trim()
         if (text.isEmpty()) return ""
         val href = el.attr("href").trim()
         return if (href.startsWith("http://", ignoreCase = true) ||
@@ -232,21 +239,29 @@ object HtmlToMarkdown {
     }
 
     /** Inline markdown for phrasing content: bold/italic/links/images. */
-    private fun inlineText(el: Element): String {
+    private fun inlineText(el: Element, depth: Int = 0): String {
+        if (depth >= MAX_DEPTH) return el.text()
         val sb = StringBuilder()
-        for (node in el.childNodes()) appendInline(node, sb)
+        for (node in el.childNodes()) appendInline(node, sb, depth + 1)
         return sb.toString().replace(Regex("[ \\t]+"), " ")
     }
 
-    private fun appendInline(node: Node, sb: StringBuilder) {
+    private fun appendInline(node: Node, sb: StringBuilder, depth: Int) {
+        if (depth >= MAX_DEPTH) {
+            when (node) {
+                is TextNode -> sb.append(node.text())
+                is Element -> sb.append(node.text())
+            }
+            return
+        }
         when (node) {
             is TextNode -> sb.append(node.text())
             is Element -> when (node.tagName().lowercase()) {
-                "b", "strong" -> sb.append("**").append(inlineText(node).trim()).append("**")
-                "i", "em" -> sb.append("*").append(inlineText(node).trim()).append("*")
+                "b", "strong" -> sb.append("**").append(inlineText(node, depth + 1).trim()).append("**")
+                "i", "em" -> sb.append("*").append(inlineText(node, depth + 1).trim()).append("*")
                 "code" -> sb.append("`").append(node.text().trim()).append("`")
                 "a" -> {
-                    val rendered = renderLink(node)
+                    val rendered = renderLink(node, depth + 1)
                     if (rendered.isNotEmpty()) sb.append(rendered)
                 }
                 "img" -> {
@@ -254,7 +269,7 @@ object HtmlToMarkdown {
                     if (alt.isNotEmpty()) sb.append(alt)
                 }
                 "br" -> sb.append("\n")
-                else -> sb.append(inlineText(node))
+                else -> sb.append(inlineText(node, depth + 1))
             }
         }
     }

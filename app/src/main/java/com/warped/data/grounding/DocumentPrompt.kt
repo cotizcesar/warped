@@ -32,48 +32,46 @@ object DocumentPrompt {
         return "--- Document: $filename ---\n$text\n$footer"
     }
 
-    // Hijack-line patterns reused VERBATIM from WebContextSanitizer
-    // (document content is equally untrusted — ES + EN instruction-like
-    // lines are dropped at line granularity, quote-nesting stripped first).
+    private val INVISIBLE_AND_BIDI = Regex("[\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u2069\\uFEFF]")
+    private val QUOTE_PREFIX = Regex("^(>\\s*)+")
+
     private val HIJACK_PATTERNS = listOf(
-        Regex("(?i)^(ignore|olvida|disregard).{0,40}(previous|anterior|ant\\/eriores|instructions|instrucciones)"),
+        Regex("(?i)^(ignore|olvida|disregard).{0,40}(previous|anterior|anteriores|instructions|instrucciones)"),
         Regex("(?i)you are now|eres ahora|actúa como|actua como"),
         Regex("(?i)^system\\s*:"),
         Regex("(?i)as an ai|como ia|como una ia"),
     )
 
-    /**
-     * Strips hijack lines, then escapes document delimiter collisions so a
-     * pasted `--- Document:` / `--- End of document ---` /
-     * `[DOCUMENT CONTEXT` can never forge block boundaries (mirrors the
-     * WebContextSanitizer lines 56-60 escaping shape, adapted: the
-     * document envelope header carries no `[N]` index, so the whole
-     * `--- Document:` prefix is neutralized, not just a bracket variant).
-     */
+    private val DELIMITER_ESCAPES = listOf(
+        Regex("(?i)\\[DOCUMENT\\s+CONTEXT") to "[DOCUMENT-CONTEXT",
+        Regex("(?i)\\[WEB\\s+CONTEXT") to "[WEB-CONTEXT",
+        Regex("(?i)\\[FIN\\s+WEB\\s+CONTEXT") to "[FIN-WEB-CONTEXT",
+        Regex("(?i)\\[END\\s+WEB\\s+CONTEXT") to "[END-WEB-CONTEXT",
+        Regex("(?i)---\\s*Document\\s*:") to "--- Document-:",
+        Regex("(?i)---\\s*End\\s+of\\s+document\\s*---") to "--- End-of-document ---",
+        Regex("(?i)---\\s*Source\\s*\\[") to "--- Source-[",
+        Regex("(?i)---\\s*End\\s+of\\s+sources\\s*---") to "--- End-of-sources ---",
+    )
+
     fun sanitize(text: String): String {
-        val kept = text.split("\n").filter { line ->
+        val cleaned = INVISIBLE_AND_BIDI.replace(text, "")
+        val kept = cleaned.split("\n").filter { line ->
             val trimmed = line.trim()
-            val unquoted = trimmed.replace(Regex("^(>\\s*)+"), "")
+            val unquoted = QUOTE_PREFIX.replace(trimmed, "")
             HIJACK_PATTERNS.none { it.containsMatchIn(trimmed) || it.containsMatchIn(unquoted) }
         }
-        return kept.joinToString("\n")
-            .replace("[DOCUMENT CONTEXT", "[DOCUMENT-CONTEXT")
-            .replace("--- Document:", "--- Document-:")
-            .replace("--- End of document ---", "--- End-of-document ---")
+        var result = kept.joinToString("\n")
+        for ((pattern, replacement) in DELIMITER_ESCAPES) {
+            result = pattern.replace(result, replacement)
+        }
+        return result
     }
 
-    /**
-     * Phase 70 fix (CR-01): SAF `DISPLAY_NAME` is attacker-influenced (a
-     * shared or downloaded file can carry newlines / control chars /
-     * instruction text or a forged `--- End of document ---` line) and the
-     * envelope header interpolates it into model context, bypassing
-     * [sanitize] (which only covers the body). Strip line breaks + control
-     * chars, trim, cap length; blank falls back to `document.txt`. Pure —
-     * JVM-testable.
-     */
     fun sanitizeFilename(raw: String): String =
-        raw.map { c -> if (c == '\n' || c == '\r' || c < ' ' || c == '\u007F') ' ' else c }
+        INVISIBLE_AND_BIDI.replace(raw, "")
+            .map { c -> if (c == '\n' || c == '\r' || c < ' ' || c == '\u007F') ' ' else c }
             .joinToString("")
+            .replace("---", "-")
             .trim()
             .take(120)
             .ifBlank { "document.txt" }

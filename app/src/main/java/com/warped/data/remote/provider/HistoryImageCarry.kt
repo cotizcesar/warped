@@ -84,21 +84,30 @@ internal fun mapOpenAiHistory(
     val kept = HistoryImageCarry.selectKeptUrls(messages)
     val lastIndex = messages.lastIndex
     return messages.mapIndexedNotNull { index, msg ->
-        if ((!includeSystem && msg.role == Role.SYSTEM) || msg.content.isBlank()) {
+        if (!includeSystem && msg.role == Role.SYSTEM) {
+            return@mapIndexedNotNull null
+        }
+        val extra = if (index == lastIndex && msg.role == Role.USER) {
+            currentImages.filter { it.isNotBlank() }
+        } else emptyList()
+        val combinedImages = (kept[index].orEmpty() + extra).distinct().takeIf { it.isNotEmpty() }
+        val effectiveText = if (msg.role == Role.USER) {
+            msg.content.ifBlank { msg.transcript.orEmpty() }
+        } else {
+            msg.content
+        }
+        if (effectiveText.isBlank() && combinedImages == null) {
             return@mapIndexedNotNull null
         }
         if (msg.role == Role.TOOL) {
             val (role, text) = msg.toProviderText()
             OpenAiMessage(role = role, content = text)
         } else {
-            val content = if (msg.role == Role.USER) sanitizeUser(msg.content) else msg.content
-            val extra = if (index == lastIndex && msg.role == Role.USER) {
-                currentImages.filter { it.isNotBlank() }
-            } else emptyList()
+            val content = if (msg.role == Role.USER) sanitizeUser(effectiveText) else effectiveText
             OpenAiMessage(
                 role = msg.role.name.lowercase(),
                 content = content,
-                imageUrls = (kept[index].orEmpty() + extra).distinct().takeIf { it.isNotEmpty() },
+                imageUrls = combinedImages,
             )
         }
     }

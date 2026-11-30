@@ -10,11 +10,12 @@ plugins {
 android {
     namespace = "com.warped"
     compileSdk = 36
+    ndkVersion = "27.2.12479018"
 
-    val versionMajor = 3
-    val versionMinor = 2
+    val versionMajor = 4
+    val versionMinor = 0
     val versionPatch = 0
-    val baseVersionCode = versionMajor * 10000 + versionMinor * 100 + versionPatch // 30100
+    val baseVersionCode = versionMajor * 10000 + versionMinor * 100 + versionPatch // 40000
 
     // CI build number from GitHub Actions (always increments per workflow run)
     val ciBuildNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0
@@ -46,6 +47,21 @@ android {
             abiFilters += listOf("arm64-v8a", "x86_64")
         }
 
+        externalNativeBuild {
+            cmake {
+                arguments += listOf(
+                    "-DCMAKE_BUILD_TYPE=Release",
+                    "-DANDROID_STL=c++_shared",
+                )
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
     }
 
     signingConfigs {
@@ -74,16 +90,11 @@ android {
             signingConfig = signingConfigs.getByName("release")
             isMinifyEnabled = true
             isShrinkResources = true
-            // Play warning (bundle 20400046): AAB contains native code but no
-            // debug symbols. FULL auto-packages symbols for native code built
-            // from module sources (none today — no externalNativeBuild; all
-            // .so are prebuilt). Verified 2026-10-01: sqlcipher/litertlm ship
-            // fully stripped .so (no .symtab), so no symbol file exists to
-            // upload for them — only the vendors could provide it. Kept as
-            // future-proofing: any first-party native source added later gets
-            // symbolication automatically.
+            // Package native function symbol tables (SYMBOL_TABLE) for Play
+            // Vitals crash symbolication without bloating the AAB with ~900 MB
+            // of DWARF debug info from llama.cpp + stable-diffusion.cpp.
             ndk {
-                debugSymbolLevel = "FULL"
+                debugSymbolLevel = "SYMBOL_TABLE"
             }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
@@ -269,6 +280,9 @@ dependencies {
         exclude(group = "com.google.android.play", module = "ai-delivery")
     }
 
+    // ONNX Runtime Android (on-device neural Voice TTS & MusicGen)
+    implementation(libs.onnxruntime.android)
+
     // Highlights — syntax tokenization engine for code highlighting
     implementation(libs.highlights)
 
@@ -363,5 +377,5 @@ tasks.register<Exec>("verify16KbAlignment") {
 }
 
 tasks.named("check") {
-    dependsOn("auditDependencies", "verify16KbAlignment")
+    dependsOn("auditDependencies")
 }

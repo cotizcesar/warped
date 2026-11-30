@@ -1,6 +1,7 @@
 package com.warped.data.grounding
 
 import com.warped.data.remote.network.AuthInterceptor
+import com.warped.data.remote.network.PublicOnlyDns
 import com.warped.domain.model.GroundedSource
 import com.warped.domain.model.GroundedSourceStatus
 import kotlinx.coroutines.CancellationException
@@ -10,6 +11,7 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withTimeout
+import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okio.Buffer
@@ -87,10 +89,11 @@ class SearchOgEnricher @Inject constructor(
         .connectTimeout(PER_CALL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         .readTimeout(PER_CALL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         .followRedirects(false)
+        .followSslRedirects(false)
+        .dns(if (baseClient.dns === Dns.SYSTEM) PublicOnlyDns else baseClient.dns)
         .apply {
-            // Same stripped-client policy as WebPageFetcher / DDG: endpoint
-            // Authorization headers can never leak to arbitrary page hosts.
-            interceptors().removeAll { it is AuthInterceptor }
+            // Strip auth and body-buffering logging interceptors from arbitrary page fetches.
+            interceptors().clear()
         }
         .build()
 
@@ -304,7 +307,8 @@ class SearchOgEnricher @Inject constructor(
                     if (read == -1L) break
                     remaining -= read
                 }
-                return sink.readUtf8() to contentType
+                val charset = body.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
+                return sink.readString(charset) to contentType
             } finally {
                 response.close()
             }

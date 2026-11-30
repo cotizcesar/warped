@@ -42,6 +42,17 @@ class KeystoreManager @Inject constructor(
         }
     }
 
+    /**
+     * Synchronous, fail-closed write for critical secrets (e.g., DB passphrase
+     * and raw-key migration flag). Uses [SharedPreferences.Editor.commit] so
+     * the value is flushed to disk before the caller proceeds.
+     */
+    fun putBlocking(key: String, value: String) {
+        val committed = encryptedPrefs.edit().putString(key, value).commit()
+        check(committed) { "KeystoreManager: synchronous commit failed for critical key" }
+        Timber.d("KeystoreManager: putBlocking succeeded")
+    }
+
     fun get(key: String): String? {
         return try {
             encryptedPrefs.getString(key, null)
@@ -50,6 +61,12 @@ class KeystoreManager @Inject constructor(
             null
         }
     }
+
+    /**
+     * Fail-closed read that distinguishes a missing key (`null`) from a
+     * Keystore/decryption error (propagated as an exception).
+     */
+    fun getOrThrow(key: String): String? = encryptedPrefs.getString(key, null)
 
     fun remove(key: String) {
         try {

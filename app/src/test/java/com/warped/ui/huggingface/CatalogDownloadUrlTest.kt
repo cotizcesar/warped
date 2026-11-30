@@ -163,13 +163,18 @@ class CatalogDownloadUrlTest {
     }
 
     @Test
-    fun `every shipped entry resolves to a litert-lm URL`() {
+    fun `every shipped entry resolves to a verified Hugging Face download URL`() {
         val models = parseModelAllowlist(shippedAssetText())
 
         for (model in models) {
             val url =
                 "https://huggingface.co/${model.repoSlug}/resolve/main/${model.modelFile}"
-            assertThat(url).contains("litert-lm/resolve/main")
+            if (model.modelFile.endsWith(".litertlm")) {
+                assertThat(url).contains("litert-lm/resolve/main/")
+            } else {
+                assertThat(model.modelFile).endsWith(".gguf")
+                assertThat(url).contains("/resolve/main/")
+            }
         }
     }
 }

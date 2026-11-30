@@ -8,9 +8,11 @@ import com.warped.data.local.db.dao.DownloadCheckpointDao
 import com.warped.data.local.db.dao.GroundedSourceDao
 import com.warped.data.local.db.dao.LibraryDao
 import com.warped.data.local.db.dao.LocalModelDao
+import com.warped.data.local.db.dao.McpServerDao
 import com.warped.data.local.db.dao.MessageDao
 import com.warped.data.local.db.dao.PresetDao
 import com.warped.data.local.db.dao.RemoteEndpointDao
+import com.warped.data.local.db.dao.UserMemoryDao
 import com.warped.data.local.db.entity.BenchmarkResultEntity
 import com.warped.data.local.db.entity.ConversationEntity
 import com.warped.data.local.db.entity.DownloadCheckpointEntity
@@ -18,9 +20,11 @@ import com.warped.data.local.db.entity.GroundedSourceEntity
 import com.warped.data.local.db.entity.LibraryChunkEntity
 import com.warped.data.local.db.entity.LibraryDocumentEntity
 import com.warped.data.local.db.entity.LocalModelEntity
+import com.warped.data.local.db.entity.McpServerEntity
 import com.warped.data.local.db.entity.MessageEntity
 import com.warped.data.local.db.entity.PresetEntity
 import com.warped.data.local.db.entity.RemoteEndpointEntity
+import com.warped.data.local.db.entity.UserMemoryEntity
 
 @Database(
     entities = [
@@ -34,8 +38,10 @@ import com.warped.data.local.db.entity.RemoteEndpointEntity
         GroundedSourceEntity::class,
         LibraryDocumentEntity::class,
         LibraryChunkEntity::class,
+        UserMemoryEntity::class,
+        McpServerEntity::class,
     ],
-    version = 19,
+    version = 21,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -48,4 +54,6 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun downloadCheckpointDao(): DownloadCheckpointDao
     abstract fun benchmarkResultDao(): BenchmarkResultDao
     abstract fun libraryDao(): LibraryDao
+    abstract fun userMemoryDao(): UserMemoryDao
+    abstract fun mcpServerDao(): McpServerDao
 }

@@ -27,6 +27,43 @@ class LiteRTLmEngine @Inject constructor(
         private var nativeLoaded = false
 
         /**
+         * Visual token budget for multimodal models (Gemma 4, Qwen VL, LFM2.5 VL).
+         * Bounding per-image prefill to 256 visual tokens slashes multimodal TTFT
+         * by 2×–4× on mobile GPUs/CPUs while keeping strong visual accuracy.
+         */
+        internal const val DEFAULT_VISUAL_TOKEN_BUDGET = 256
+
+        private const val MID_RAM_MAX_NUM_TOKENS = 2048
+        private const val STANDARD_MAX_NUM_TOKENS = 4096
+        private const val MID_RAM_BYTES = 5L * 1024L * 1024L * 1024L
+        private val EKV_REGEX = Regex("""ekv(\d{3,5})""", RegexOption.IGNORE_CASE)
+
+        /**
+         * Device- and model-aware KV-cache cap. Passing `null` lets models
+         * allocate oversized default KV caches (8K–32K), slowing both engine
+         * init and per-token attention. Respects explicit `ekvXXXX` filename
+         * caps so we never exceed a model's compiled KV length.
+         */
+        internal fun resolveMaxNumTokens(
+            modelPath: String,
+            lowRam: Boolean,
+            totalMemBytes: Long,
+        ): Int {
+            val deviceCap = when {
+                lowRam -> LowRamDevice.LOW_RAM_MAX_NUM_TOKENS
+                totalMemBytes in 1 until MID_RAM_BYTES -> MID_RAM_MAX_NUM_TOKENS
+                else -> STANDARD_MAX_NUM_TOKENS
+            }
+            val modelEkv = EKV_REGEX.find(modelPath.substringAfterLast('/'))
+                ?.groupValues?.getOrNull(1)?.toIntOrNull()
+            return if (modelEkv != null && modelEkv in 512..16384) {
+                minOf(deviceCap, modelEkv)
+            } else {
+                deviceCap
+            }
+        }
+
+        /**
          * Load the native library on first real use, never at class-load.
          *
          * PERF-16: this used to live in a `companion object init {}` block, which
@@ -103,9 +140,15 @@ class LiteRTLmEngine @Inject constructor(
         // (thought-channel routing to the Thinking panel) is plan 02.
         @OptIn(ExperimentalApi::class)
         ExperimentalFlags.filterChannelContentFromKvCache = true
+        if (visionBackend != null) {
+            @OptIn(ExperimentalApi::class)
+            ExperimentalFlags.visualTokenBudget = DEFAULT_VISUAL_TOKEN_BUDGET
+        }
 
+        val lowRam = LowRamDevice.isLowRam(context)
+        val cpuThreads = CpuTopology.optimalLlmCpuThreads(lowRam)
         val litertlmBackend = when (backend) {
-            BackendType.CPU -> Backend.CPU()
+            BackendType.CPU -> Backend.CPU(threadCount = cpuThreads)
             BackendType.GPU -> {
                 // Speculative decoding demands a TF_LITE_MTP_DRAFTER in the model
                 // file — GPU-only models without one (e.g. gemma-4-12B-it) fail
@@ -127,12 +170,25 @@ class LiteRTLmEngine @Inject constructor(
             )
         }
 
-        val cacheDir = java.io.File(
+        val cacheRoot = java.io.File(
             context.cacheDir,
             LiteRtLmCache.namespaceFor(com.warped.BuildConfig.LITERTLM_VERSION)
+        )
+        // Per-model cache directory matches LiteRtLmCacheManager.cacheDirForModel:
+        // isolates compiled GPU/XNNPACK shader caches per catalog model so switching
+        // models never clobbers another model's compiled kernels and LRU touchAccess works.
+        val cacheDir = java.io.File(
+            cacheRoot,
+            "${modelPath.hashCode()}-${java.io.File(modelPath).name}"
         ).also {
             if (!it.exists() && !it.mkdirs()) throw java.io.IOException("Cannot create cache dir: $it")
         }
+
+        val totalMemBytes = runCatching {
+            val am = context.getSystemService(android.app.ActivityManager::class.java)
+            android.app.ActivityManager.MemoryInfo().also { am?.getMemoryInfo(it) }.totalMem
+        }.getOrDefault(0L)
+        val maxNumTokens = resolveMaxNumTokens(modelPath, lowRam, totalMemBytes)
 
         val config = EngineConfig(
             modelPath = modelPath,
@@ -143,7 +199,7 @@ class LiteRTLmEngine @Inject constructor(
                     BackendType.NPU -> Backend.NPU(
                         nativeLibraryDir = context.applicationInfo.nativeLibraryDir
                     )
-                    else -> Backend.CPU()
+                    else -> Backend.CPU(threadCount = cpuThreads)
                 }
             },
             audioBackend = audioBackend?.let {
@@ -152,17 +208,18 @@ class LiteRTLmEngine @Inject constructor(
                     BackendType.NPU -> Backend.NPU(
                         nativeLibraryDir = context.applicationInfo.nativeLibraryDir
                     )
-                    else -> Backend.CPU()
+                    else -> Backend.CPU(threadCount = cpuThreads)
                 }
             },
-            // Low-RAM devices: cap the KV cache. Model defaults can reserve
-            // a context far larger than a 2 GB phone can hold next to the OS.
-            maxNumTokens = if (LowRamDevice.isLowRam(context)) LowRamDevice.LOW_RAM_MAX_NUM_TOKENS else null,
+            maxNumTokens = maxNumTokens,
             cacheDir = cacheDir.absolutePath
         )
 
         val created = Engine(config)
-        Timber.d("LiteRTLmEngine: initializing backend=$backend vision=$visionBackend audio=$audioBackend cache=${cacheDir.absolutePath}")
+        Timber.d(
+            "LiteRTLmEngine: initializing backend=%s cpuThreads=%d maxNumTokens=%d vision=%s audio=%s cache=%s",
+            backend, cpuThreads, maxNumTokens, visionBackend, audioBackend, cacheDir.absolutePath
+        )
         try {
             created.initialize()
             Timber.d("LiteRTLmEngine: initialization complete")

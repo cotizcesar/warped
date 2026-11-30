@@ -9,11 +9,12 @@ import com.google.ai.edge.litertlm.Message
 import com.google.ai.edge.litertlm.SamplerConfig
 import com.google.ai.edge.litertlm.ThinkingConfig
 import com.google.ai.edge.litertlm.LiteRtLmJniException
-import com.google.ai.edge.litertlm.tool
+import com.warped.data.agentic.LiteRtToolAdapter
 import com.warped.data.agentic.LocalToolLoop
-import com.warped.data.agentic.ReadTextToolSet
-import com.warped.data.agentic.WebFetchToolSet
-import com.warped.data.agentic.WebSearchToolSet
+import com.warped.data.agentic.ToolAvailability
+import com.warped.data.agentic.ToolCapabilityResolver
+import com.warped.data.agentic.ToolRegistry
+import com.warped.data.agentic.UnifiedToolExecutor
 import com.warped.data.grounding.DuckDuckGoSearchRepository
 import com.warped.data.grounding.GroundingPrecedence
 import com.warped.data.grounding.MultiUrlFetcher
@@ -34,6 +35,7 @@ import com.warped.domain.model.SmartPresetCalculator
 import com.warped.domain.model.ContextWindow
 import com.warped.domain.model.StreamToken
 import com.warped.domain.provider.LlmProvider
+import com.warped.domain.rag.RetrieveContextUseCase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
@@ -72,20 +74,72 @@ internal interface AgenticTurnTransport {
 }
 
 @Singleton
-class LiteRTLmProvider @Inject constructor(
+class LiteRTLmProvider private constructor(
     private val engineManager: EngineManager,
     private val inputSanitizer: InputSanitizer,
     private val activeModelSelection: ActiveModelSelection,
-    /**
-     * Quick-task (DDG-default): web_search goes through the DDG-only
-     * repository (keyless outcome — downstream mapping untouched).
-     */
     private val ddg: DuckDuckGoSearchRepository,
     private val multiUrlFetcher: MultiUrlFetcher,
     private val webPageFetcher: WebPageFetcher,
     private val allowlist: ModelAllowlistRepository,
     private val advancedPreferences: AdvancedPreferences,
+    private val retrieveContextUseCase: RetrieveContextUseCase?,
+    private val injectedToolExecutor: UnifiedToolExecutor?,
+    @Suppress("UNUSED_PARAMETER") marker: Unit,
 ) : LlmProvider {
+
+    @Inject
+    constructor(
+        engineManager: EngineManager,
+        inputSanitizer: InputSanitizer,
+        activeModelSelection: ActiveModelSelection,
+        ddg: DuckDuckGoSearchRepository,
+        multiUrlFetcher: MultiUrlFetcher,
+        webPageFetcher: WebPageFetcher,
+        allowlist: ModelAllowlistRepository,
+        advancedPreferences: AdvancedPreferences,
+        retrieveContextUseCase: RetrieveContextUseCase,
+        unifiedToolExecutor: UnifiedToolExecutor,
+    ) : this(
+        engineManager = engineManager,
+        inputSanitizer = inputSanitizer,
+        activeModelSelection = activeModelSelection,
+        ddg = ddg,
+        multiUrlFetcher = multiUrlFetcher,
+        webPageFetcher = webPageFetcher,
+        allowlist = allowlist,
+        advancedPreferences = advancedPreferences,
+        retrieveContextUseCase = retrieveContextUseCase,
+        injectedToolExecutor = unifiedToolExecutor,
+        marker = Unit,
+    )
+
+    internal constructor(
+        engineManager: EngineManager,
+        inputSanitizer: InputSanitizer,
+        activeModelSelection: ActiveModelSelection,
+        ddg: DuckDuckGoSearchRepository,
+        multiUrlFetcher: MultiUrlFetcher,
+        webPageFetcher: WebPageFetcher,
+        allowlist: ModelAllowlistRepository,
+        advancedPreferences: AdvancedPreferences,
+    ) : this(
+        engineManager = engineManager,
+        inputSanitizer = inputSanitizer,
+        activeModelSelection = activeModelSelection,
+        ddg = ddg,
+        multiUrlFetcher = multiUrlFetcher,
+        webPageFetcher = webPageFetcher,
+        allowlist = allowlist,
+        advancedPreferences = advancedPreferences,
+        retrieveContextUseCase = null,
+        injectedToolExecutor = null,
+        marker = Unit,
+    )
+
+    private val toolExecutor: UnifiedToolExecutor by lazy {
+        injectedToolExecutor ?: UnifiedToolExecutor(ddg, multiUrlFetcher, webPageFetcher, retrieveContextUseCase)
+    }
 
     override val type = ProviderType.LITE_RT_LM
 
@@ -230,13 +284,58 @@ class LiteRTLmProvider @Inject constructor(
         val thinking: Boolean = false,
         /** [ChatRequest.historyKey]: a different chat/history ⇒ fresh native conversation. */
         val historyKey: String? = null,
+        /** True only when a document is attached to the current turn (`read_text_file` dynamic gate). */
+        val hasAttachedDocument: Boolean = false,
+        /** True only when the user's local library is enabled (`search_library` dynamic gate). */
+        val libraryEnabled: Boolean = false,
+        /** True when on-device SD-Turbo/GGML image generator is installed (`generate_image` tool). */
+        val imageGenAvailable: Boolean = false,
+        /** True when on-device neural voice synthesizer is installed (`generate_voice` tool). */
+        val voiceGenAvailable: Boolean = false,
+        /** True when on-device MusicGen composer is installed (`generate_music` tool). */
+        val musicGenAvailable: Boolean = false,
+        /** True when user opted in to clipboard tools in Settings. */
+        val clipboardEnabled: Boolean = false,
+        /** True when effective KV cache is large enough (>=4K) for the extended toolset. */
+        val extendedToolsFit: Boolean = true,
+        /** Sampler/token fingerprint so mid-chat parameter changes rebuild the conversation. */
+        val samplerFingerprint: String = "",
     ) {
+        /** Web-grounding armed predicate (kept for compatibility with web-loop invariants). */
         val armed: Boolean
             get() = LocalToolLoop.isLoopArmed(
                 groundingOn = GroundingPrecedence.shouldGround(perChat, global),
                 supportsFunctionCalling = capable,
                 hasValidatedInternet = online,
             )
+
+        /** Dynamic per-turn toolset — ONLY non-empty for verified tool-capable models. */
+        val availability: ToolAvailability
+            get() = if (!capable) {
+                ToolAvailability(
+                    webToolsEnabled = false,
+                    hasAttachedDocument = false,
+                    libraryEnabled = false,
+                    offlineToolsEnabled = false,
+                )
+            } else {
+                ToolAvailability(
+                    webToolsEnabled = armed,
+                    hasAttachedDocument = hasAttachedDocument,
+                    libraryEnabled = libraryEnabled,
+                    offlineToolsEnabled = true,
+                    extendedOfflineToolsEnabled = extendedToolsFit,
+                    androidActionsEnabled = extendedToolsFit,
+                    imageGenAvailable = extendedToolsFit && imageGenAvailable,
+                    voiceGenAvailable = extendedToolsFit && voiceGenAvailable,
+                    musicGenAvailable = extendedToolsFit && musicGenAvailable,
+                    clipboardEnabled = extendedToolsFit && clipboardEnabled,
+                )
+            }
+
+        /** True whenever this tool-capable model has at least one usable tool (web or offline). */
+        val toolsArmed: Boolean
+            get() = capable && availability.hasAnyTool
     }
 
     @Volatile
@@ -310,8 +409,10 @@ class LiteRTLmProvider @Inject constructor(
         // Step 2: Load engine on-demand if not loaded
         val activeEngine = engineManager.getActiveEngine()
         if (activeEngine == null || activeEngine.type != EngineType.LITE_RT_LM) {
-            // Try to load the engine from the active model path
-            val modelPath = activeModelSelection.activeModel.value?.modelId
+            // Try to load the engine from the local selection (activeModel is null when
+            // disconnected after onTrimMemory or pending lazy mount).
+            val modelPath = activeModelSelection.localSelection.value.modelId
+                ?: activeModelSelection.activeModel.value?.modelId
             // Engine-supported containers: .litertlm and .task (allowlist ships .task files).
             if (modelPath != null && (modelPath.endsWith(".litertlm", ignoreCase = true) ||
                 modelPath.endsWith(".task", ignoreCase = true))) {
@@ -412,56 +513,55 @@ class LiteRTLmProvider @Inject constructor(
         // DEL-01 (no tools, no prompt-injection fallback).
         val armSnapshot = computeArmSnapshot(
             request.webOverride,
-            // Quick-task (thinking-config): reasoningEnabled arrives
-            // already AND-gated upstream (ChatViewModel passes
-            // enableThinking = toggle && supportsThinking into
-            // runInference, which copies it here) — thread it, don't
-            // re-gate it.
             request.parameters.reasoningEnabled,
             historyKey = request.historyKey,
+            hasAttachedDocument = !request.documentBlock.isNullOrBlank(),
         )
-        val conversationConfig = if (armSnapshot.armed) {
+        val conversationConfig = if (armSnapshot.toolsArmed) {
+            val toolHint = ToolRegistry.buildSystemHint(armSnapshot.availability)
             ConversationConfig(
                 initialMessages = historyMessages,
                 samplerConfig = samplerConfig,
                 // 47 precedent: FRESH ToolSet instances per creation — never singletons.
-                tools = listOf(tool(WebSearchToolSet()), tool(WebFetchToolSet()), tool(ReadTextToolSet())),
+                tools = LiteRtToolAdapter.toolProvidersFor(armSnapshot.availability),
                 automaticToolCalling = false,
-                systemInstruction = Contents.of("$IDENTITY_LINE $precisionSection$TOOL_USE_SYSTEM_HINT$userSection"),
-                extraContext = emptyMap()
+                systemInstruction = Contents.of("$IDENTITY_LINE $precisionSection$toolHint$userSection"),
+                extraContext = emptyMap(),
+                prefillPrefaceOnInit = true,
             )
         } else {
             ConversationConfig(
                 initialMessages = historyMessages,
                 samplerConfig = samplerConfig,
                 systemInstruction = Contents.of(("$IDENTITY_LINE $precisionSection".trim() + userSection)),
-                extraContext = emptyMap()
+                extraContext = emptyMap(),
+                prefillPrefaceOnInit = true,
             )
         }
 
         // Diagnostics: history depth reaching the native layer, reuse inputs.
-        // If turns "start from 0", this line shows whether history was
-        // empty (VM side) or the conversation rebuilt (online flap below).
         Timber.d(
-            "LiteRTLm: history=%d msgs online=%b armed=%b thinking=%b",
+            "LiteRTLm: history=%d msgs online=%b webArmed=%b toolsArmed=%b thinking=%b",
             conversationConfig.initialMessages.size,
             armSnapshot.online,
             armSnapshot.armed,
+            armSnapshot.toolsArmed,
             armSnapshot.thinking
         )
-        if (armSnapshot.armed) {
-            Timber.d("LiteRTLm: agentic loop armed (model=%s)", armSnapshot.modelPath?.substringAfterLast("/"))
-            // Phase 70 (70-02): bind the turn's document block for the
-            // `read_text_file` executor branch, cleared in finally so the
-            // binding never leaks across turns (T-70-04).
+        if (armSnapshot.toolsArmed) {
+            Timber.d(
+                "LiteRTLm: agentic loop armed (model=%s, tools=%s)",
+                armSnapshot.modelPath?.substringAfterLast("/"),
+                ToolRegistry.activeSpecs(armSnapshot.availability).joinToString(",") { it.name },
+            )
             bindDocumentBlock(request.documentBlock)
             try {
-                withGenerationMarker { sendAgenticWithRetry(currentContents, conversationConfig, armSnapshot, params.contextSize, params.maxTokens, 0) }
+                sendAgenticWithRetry(currentContents, conversationConfig, armSnapshot, params.contextSize, params.maxTokens, 0)
             } finally {
                 clearDocumentBlock()
             }
         } else {
-            withGenerationMarker { sendContentsWithRetry(currentContents, conversationConfig, armSnapshot, params.maxTokens, 0) }
+            sendContentsWithRetry(currentContents, conversationConfig, armSnapshot, params.maxTokens, 0)
         }
     }
 
@@ -474,46 +574,162 @@ class LiteRTLmProvider @Inject constructor(
      * gate the fetch path uses. Never throws — a gate failure reads as
      * unarmed (plain turn), never a crash.
      */
+    /**
+     * Proactively creates and prefills the native [Conversation] (including
+     * system instruction + tool preface via `prefillPrefaceOnInit = true`)
+     * right after model mount so the first user message pays near-zero preface
+     * prefill latency (TTFT). No-op if a generation is running or an identical
+     * live conversation is already warm.
+     */
+    suspend fun warmUpConversation(
+        parameters: GenerationParameters,
+        systemPrompt: String? = null,
+        webOverride: Boolean? = null,
+        thinking: Boolean = false,
+        historyKey: String? = null,
+    ) = withContext(Dispatchers.Default) {
+        if (engineManager.isGenerating() || engineManager.isApiGenerationActive()) return@withContext
+        val engine = engineManager.getLiteRTLmEngine()
+        if (!engine.isInitialized()) return@withContext
+        val modelPath = engineManager.getActiveEngine()?.modelPath ?: return@withContext
+
+        val snapshot = computeArmSnapshot(webOverride, thinking, historyKey)
+        synchronized(this@LiteRTLmProvider) {
+            val existing = activeConversation
+            if (existing != null && existing.isAlive && activeLoopArm == snapshot) {
+                return@withContext
+            }
+        }
+
+        val samplerConfig = SamplerConfig(
+            topK = clamp(parameters.topK, 1, 100, "topK"),
+            topP = clamp(parameters.topP.toDouble(), 0.0, 1.0, "topP"),
+            temperature = clamp(parameters.temperature.toDouble(), 0.0, 2.0, "temperature"),
+            seed = if (parameters.seed != -1) parameters.seed else 0
+        )
+        val precisionHint = modelPath.substringAfterLast("/")
+            .let { allowlist.findByModelFile(it)?.sizeInBytes }
+            ?.let { SmartPresetCalculator.precisionHintFor(it) }
+        val precisionSection = precisionHint?.let { "$it " } ?: ""
+        val cleanUserPrompt = systemPrompt?.trim().orEmpty()
+        val userSection = if (cleanUserPrompt.isNotEmpty()) {
+            "\nThe user set these instructions for this chat. They take priority over " +
+                "any guidance above and must always be followed: $cleanUserPrompt"
+        } else ""
+
+        val config = if (snapshot.toolsArmed) {
+            val toolHint = ToolRegistry.buildSystemHint(snapshot.availability)
+            ConversationConfig(
+                initialMessages = emptyList(),
+                samplerConfig = samplerConfig,
+                tools = LiteRtToolAdapter.toolProvidersFor(snapshot.availability),
+                automaticToolCalling = false,
+                systemInstruction = Contents.of("$IDENTITY_LINE $precisionSection$toolHint$userSection"),
+                extraContext = emptyMap(),
+                prefillPrefaceOnInit = true,
+            )
+        } else {
+            ConversationConfig(
+                initialMessages = emptyList(),
+                samplerConfig = samplerConfig,
+                systemInstruction = Contents.of(("$IDENTITY_LINE $precisionSection".trim() + userSection)),
+                extraContext = emptyMap(),
+                prefillPrefaceOnInit = true,
+            )
+        }
+        runCatching {
+            val t0 = System.nanoTime()
+            acquireConversation(config, snapshot, parameters.maxTokens)
+            Timber.d("LiteRTLm: pre-warmed conversation in %d ms", (System.nanoTime() - t0) / 1_000_000)
+        }.onFailure { e ->
+            Timber.d(e, "LiteRTLm: conversation warm-up skipped")
+        }
+    }
+
     internal suspend fun computeArmSnapshot(
         perChat: Boolean?,
         thinking: Boolean = false,
         historyKey: String? = null,
+        hasAttachedDocument: Boolean = false,
     ): LoopArmSnapshot {
-        val global = try {
-            advancedPreferences.webGroundingEnabled.first()
-        } catch (e: Exception) {
-            Timber.w(e, "LiteRTLm: global grounding read failed, treating as off")
-            false
-        }
         val modelPath = try {
             engineManager.getActiveEngine()?.modelPath
         } catch (e: Exception) {
             Timber.w(e, "LiteRTLm: active engine read failed")
             null
         }
-        // Verified-only rule: unlisted models (null entry) default CLOSED.
-        val capable = modelPath?.substringAfterLast("/")?.let { fileName ->
-            try {
-                allowlist.findByModelFile(fileName)?.capabilities?.supportsFunctionCalling == true
-            } catch (e: Exception) {
-                Timber.w(e, "LiteRTLm: allowlist read failed, treating as incapable")
-                false
-            }
-        } == true
+        // Strict capability gate: ONLY verified tool-capable models arm tools.
+        val capable = ToolCapabilityResolver.localModelSupportsTools(
+            modelPath = modelPath,
+            allowlist = allowlist,
+            llamaCapabilities = null,
+        )
+        if (!capable) {
+            return LoopArmSnapshot(
+                perChat = perChat,
+                global = false,
+                modelPath = modelPath,
+                capable = false,
+                online = false,
+                thinking = thinking,
+                historyKey = historyKey,
+                hasAttachedDocument = false,
+                libraryEnabled = false,
+            )
+        }
+        val global = try {
+            advancedPreferences.webGroundingEnabled.first()
+        } catch (e: Exception) {
+            Timber.w(e, "LiteRTLm: global grounding read failed, treating as off")
+            false
+        }
         val online = try {
             webPageFetcher.hasValidatedInternet()
         } catch (e: Exception) {
             Timber.w(e, "LiteRTLm: connectivity check failed, treating as offline")
             false
         }
+        val libraryOn = try {
+            retrieveContextUseCase?.enabled?.first() == true
+        } catch (_: Exception) {
+            false
+        }
+        val imageGenOn = try {
+            injectedToolExecutor?.isImageGenInstalled() == true
+        } catch (_: Exception) {
+            false
+        }
+        val clipboardOn = try {
+            injectedToolExecutor?.isClipboardEnabled() == true
+        } catch (_: Exception) {
+            false
+        }
+        val voiceGenOn = try {
+            injectedToolExecutor?.isVoiceGenInstalled() == true
+        } catch (_: Exception) {
+            false
+        }
+        val musicGenOn = try {
+            injectedToolExecutor?.isMusicGenInstalled() == true
+        } catch (_: Exception) {
+            false
+        }
+        val extendedFit = runCatching { !engineManager.isLowRamDevice() }.getOrDefault(true)
         return LoopArmSnapshot(
             perChat = perChat,
             global = global,
             modelPath = modelPath,
-            capable = capable,
+            capable = true,
             online = online,
             thinking = thinking,
             historyKey = historyKey,
+            hasAttachedDocument = hasAttachedDocument,
+            libraryEnabled = libraryOn,
+            imageGenAvailable = imageGenOn,
+            voiceGenAvailable = voiceGenOn,
+            musicGenAvailable = musicGenOn,
+            clipboardEnabled = clipboardOn,
+            extendedToolsFit = extendedFit,
         )
     }
 
@@ -600,6 +816,7 @@ class LiteRTLmProvider @Inject constructor(
         transport: AgenticTurnTransport,
         first: Contents,
         contextSize: Int,
+        emitThinking: Boolean = true,
     ) {
         var callsUsed = 0
         var capFed = false
@@ -623,11 +840,9 @@ class LiteRTLmProvider @Inject constructor(
                 onThought = { thinking ->
                     if (thinking.isNotEmpty()) {
                         thought.append(thinking)
-                        // Quick-task (live-thinking): forward every native
-                        // thought delta live (same string, no separator —
-                        // identical to the accumulator above). Done stays
-                        // the final; the VM throttles and reconciles.
-                        emit(StreamToken.Thinking(thinking))
+                        if (emitThinking) {
+                            emit(StreamToken.Thinking(thinking))
+                        }
                     }
                 },
             ).terminal
@@ -646,12 +861,14 @@ class LiteRTLmProvider @Inject constructor(
                     emit(StreamToken.Done(stats = turnStats.format()))
                     return
                 }
-                emit(StreamToken.Done(stats = turnStats.format(), reasoning = thought.toString().takeIf { it.isNotEmpty() }))
+                val finalReasoning = if (emitThinking) thought.toString().takeIf { it.isNotEmpty() } else null
+                emit(StreamToken.Done(stats = turnStats.format(), reasoning = finalReasoning))
                 return
             }
             if (capFed) {
                 Timber.w("LiteRTLm: model requested tools after the cap string — finishing with gathered context")
-                emit(StreamToken.Done(stats = turnStats.format(), reasoning = thought.toString().takeIf { it.isNotEmpty() }))
+                val finalReasoning = if (emitThinking) thought.toString().takeIf { it.isNotEmpty() } else null
+                emit(StreamToken.Done(stats = turnStats.format(), reasoning = finalReasoning))
                 return
             }
             val responses = mutableListOf<Content>()
@@ -682,25 +899,43 @@ class LiteRTLmProvider @Inject constructor(
                             // on Done. Short-circuits/cap/offline carry no
                             // rows and emit nothing (IN-02 extended).
                             val outcome = executeToolCallDetailed(call, contextSize)
-                            // Quick-task (tool-failure-note): executed
-                            // calls surface ToolCompleted when they carry
-                            // rows OR when they failed outright — failures
-                            // ride the transient errorReason note (never
-                            // persisted, model-fed text untouched).
-                            if (outcome.sources.isNotEmpty() || outcome.failed) {
-                                emit(
-                                    StreamToken.ToolCompleted(
-                                        toolId = "local:${call.name}#$callsUsed",
-                                        summary = summarizeForTranscript(outcome.text),
-                                        errorReason = if (outcome.failed) {
-                                            LocalToolLoop.failureNote(call.name)
-                                        } else {
-                                            null
-                                        },
-                                        sources = outcome.sources,
-                                        images = outcome.images,
-                                    ),
-                                )
+                            val record = com.warped.domain.model.ToolCallRecord(
+                                toolName = call.name,
+                                displayTitle = display,
+                                argumentsSummary = LocalToolLoop.formatArgsSummary(call.arguments),
+                                resultSummary = summarizeForTranscript(outcome.text),
+                                failed = outcome.failed,
+                                generatedImageDataUrl = outcome.generatedImageDataUrl,
+                                generatedAudioPath = outcome.generatedAudioPath,
+                                generatedAudioDurationMs = outcome.generatedAudioDurationMs,
+                            )
+                            emit(
+                                StreamToken.ToolCompleted(
+                                    toolId = "local:${call.name}#$callsUsed",
+                                    summary = summarizeForTranscript(outcome.text),
+                                    errorReason = if (outcome.failed) {
+                                        LocalToolLoop.failureNote(call.name)
+                                    } else {
+                                        null
+                                    },
+                                    sources = outcome.sources,
+                                    images = outcome.images,
+                                    record = record,
+                                ),
+                            )
+                            val isCreativeMediaCall = call.name == LocalToolLoop.TOOL_GENERATE_IMAGE ||
+                                call.name == LocalToolLoop.TOOL_GENERATE_VOICE ||
+                                call.name == LocalToolLoop.TOOL_GENERATE_MUSIC
+                            if (outcome.generatedImageDataUrl != null ||
+                                outcome.generatedAudioPath != null ||
+                                (isCreativeMediaCall && activeConversation == null)
+                            ) {
+                                // Image was generated (or attempted after unloading local LLM):
+                                // never continue loop against a closed Conversation.
+                                emit(StreamToken.Delta(outcome.text))
+                                val finalReasoning = if (emitThinking) thought.toString().takeIf { it.isNotEmpty() } else null
+                                emit(StreamToken.Done(stats = turnStats.format(), reasoning = finalReasoning))
+                                return
                             }
                             responses += Content.ToolResponse(call.name, outcome.text)
                         } finally {
@@ -734,82 +969,22 @@ class LiteRTLmProvider @Inject constructor(
         call: com.google.ai.edge.litertlm.ToolCall,
         contextSize: Int,
     ): LocalToolLoop.ToolCallOutcome {
-        // Unknown names fail closed here — the body below never runs them.
-        LocalToolLoop.validateArgs(call.name, call.arguments)?.let { return LocalToolLoop.ToolCallOutcome(it) }
-        return when (LocalToolLoop.mapToolCallName(call.name)) {
-            LocalToolLoop.TOOL_WEB_SEARCH -> {
-                if (!hasValidatedInternet()) return LocalToolLoop.ToolCallOutcome(LocalToolLoop.OFFLINE_STRING)
-                val query = (call.arguments["query"] as? String).orEmpty()
-                try {
-                    // Explicit args (no Kotlin defaults): keeps the call on the
-                    // instance method so MockK can stub it in JVM tests.
-                    // Quick-task (loop-images): includeImages=true ALWAYS —
-                    // the DDG leg ignores it (no image API); keyless
-                    // turns behave byte-identically.
-                    val outcome = ddg.search(
-                        query = query,
-                        maxResults = DuckDuckGoSearchRepository.DEFAULT_MAX_RESULTS,
-                        contextSize = contextSize,
-                        includeImages = true,
-                    )
-                    LocalToolLoop.ToolCallOutcome(
-                        text = LocalToolLoop.mapSearchOutcome(outcome),
-                        sources = LocalToolLoop.searchSources(outcome),
-                        images = LocalToolLoop.searchImages(outcome),
-                    )
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    Timber.w(e, "LiteRTLm: web_search failed")
-                    LocalToolLoop.ToolCallOutcome(LocalToolLoop.toolFailureMessage(e.message.orEmpty()), failed = true)
-                }
-            }
-            LocalToolLoop.TOOL_WEB_FETCH -> {
-                if (!hasValidatedInternet()) return LocalToolLoop.ToolCallOutcome(LocalToolLoop.OFFLINE_STRING)
-                val url = ((call.arguments["url"] as? String).orEmpty()).trim()
-                try {
-                    // Explicit onProgress=null (no Kotlin default): keeps the
-                    // call on the instance method so MockK can stub it.
-                    val result = multiUrlFetcher.fetchAll(
-                        urls = listOf(url),
-                        contextSize = contextSize,
-                        onProgress = null,
-                    )
-                    LocalToolLoop.ToolCallOutcome(
-                        text = LocalToolLoop.mapFetchResult(result),
-                        sources = LocalToolLoop.fetchSources(result),
-                    )
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    Timber.w(e, "LiteRTLm: web_fetch failed")
-                    LocalToolLoop.ToolCallOutcome(LocalToolLoop.toolFailureMessage(e.message.orEmpty()), failed = true)
-                }
-            }
-            LocalToolLoop.TOOL_READ_TEXT -> {
-                // No internet gate: a local file read needs no socket
-                // (the no-op gate is satisfied by construction). Reads the
-                // turn-bound block on Dispatchers.IO and feeds it back via
-                // ToolResponse exactly like fetch; null/blank attachment
-                // degrades to the failed-read string, never a throw.
-                try {
-                    // Phase 70 fix (IN-01): direct volatile read — no
-                    // dispatcher hop to read a String reference.
-                    val block = attachedDocumentBlock
-                    if (block.isNullOrBlank()) {
-                        LocalToolLoop.ToolCallOutcome(LocalToolLoop.DOCUMENT_READ_FAILED_STRING)
-                    } else {
-                        LocalToolLoop.ToolCallOutcome(LocalToolLoop.mapDocumentResult(block))
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    Timber.w(e, "LiteRTLm: read_text_file failed")
-                    LocalToolLoop.ToolCallOutcome(LocalToolLoop.toolFailureMessage(e.message.orEmpty()), failed = true)
-                }
-            }
-            else -> LocalToolLoop.ToolCallOutcome(LocalToolLoop.unknownToolMessage(call.name))
-        }
+        val arm = activeLoopArm
+        return toolExecutor.execute(
+            toolName = call.name,
+            args = call.arguments,
+            ctx = UnifiedToolExecutor.ExecutionContext(
+                contextSize = contextSize,
+                documentBlock = attachedDocumentBlock,
+                webToolsAllowed = arm?.armed ?: true,
+                libraryAllowed = arm?.libraryEnabled ?: (retrieveContextUseCase != null),
+                clipboardAllowed = arm?.clipboardEnabled ?: false,
+                logTag = "LiteRTLm",
+                onBeforeImageGeneration = {
+                    resetConversation()
+                },
+            ),
+        )
     }
 
     private fun hasValidatedInternet(): Boolean = try {
@@ -887,7 +1062,7 @@ class LiteRTLmProvider @Inject constructor(
             }
 
             val conversation = acquireConversation(conversationConfig, snapshot, maxOutputTokens)
-            runToolLoop(ConversationTurnTransport(conversation), contents, contextSize)
+            runToolLoop(ConversationTurnTransport(conversation), contents, contextSize, emitThinking = snapshot.thinking)
         } catch (e: CancellationException) {
             // Stop means stop: same contract as the plain path — terminate,
             // never retry, never surface as Error.
@@ -979,14 +1154,18 @@ class LiteRTLmProvider @Inject constructor(
 
             val thoughtOnly = StringBuilder()
             conversation.sendMessageAsync(contents).collect { responseMsg ->
+                val thought = extractThoughtContent(responseMsg)
+                if (!thought.isNullOrEmpty()) {
+                    thoughtOnly.append(thought)
+                    if (snapshot.thinking) {
+                        emit(StreamToken.Thinking(thought))
+                    }
+                }
                 val content = extractTextContent(responseMsg)
                 if (content.isNotEmpty()) {
-                    Timber.d("LiteRTLmProvider: delta (%d chars)", content.length)
                     emittedAny = true
                     turnStats.onDelta(content)
                     emit(StreamToken.Delta(content))
-                } else if (!emittedAny) {
-                    extractThoughtContent(responseMsg)?.let { thoughtOnly.append(it) }
                 }
             }
 
@@ -996,15 +1175,20 @@ class LiteRTLmProvider @Inject constructor(
             // Safety net: templates that think by default (e.g. Qwen3.5) can
             // route the WHOLE reply to the thought channel when thinking was
             // not requested — the user got an empty answer. Surface it.
-            if (!emittedAny && thoughtOnly.isNotBlank()) {
+            val finalReasoning = if (!emittedAny && thoughtOnly.isNotBlank()) {
                 Timber.d("LiteRTLmProvider: no text channel output — surfacing thought (%d chars)", thoughtOnly.length)
                 val text = thoughtOnly.toString().trim()
                 emittedAny = true
                 turnStats.onDelta(text)
                 emit(StreamToken.Delta(text))
+                null
+            } else if (snapshot.thinking) {
+                thoughtOnly.toString().takeIf { it.isNotEmpty() }
+            } else {
+                null
             }
 
-            emit(StreamToken.Done(stats = turnStats.format()))
+            emit(StreamToken.Done(stats = turnStats.format(), reasoning = finalReasoning))
 
         } catch (e: CancellationException) {
             // Stop means stop: a cancelled turn terminates, never retries, never
@@ -1138,7 +1322,7 @@ class LiteRTLmProvider @Inject constructor(
             HISTORY_IMAGE_CARRY_MAX,
             isUsable = { decodeImage(it) != null },
         )
-        return history.mapIndexed { index, msg ->
+        return history.mapIndexedNotNull { index, msg ->
             when (msg.role) {
                 Role.SYSTEM -> Message.system(msg.content)
                 // Phase 49 (DEL-01): legacy tool rows map assistant-adjacent
@@ -1147,20 +1331,23 @@ class LiteRTLmProvider @Inject constructor(
                 Role.ASSISTANT, Role.TOOL -> Message.model(msg.content)
                 Role.USER -> {
                     val urls = keptByIndex[index]
+                    val userText = msg.content.ifBlank { msg.transcript.orEmpty() }
                     if (urls.isNullOrEmpty()) {
-                        Message.user(msg.content)
+                        if (userText.isBlank()) return@mapIndexedNotNull null
+                        Message.user(userText)
                     } else {
                         val imageContents = mutableListOf<Content>()
                         urls.forEach { dataUrl ->
                             decodeImage(dataUrl)?.let { imageContents.add(Content.ImageBytes(it)) }
                         }
                         if (imageContents.isEmpty()) {
-                            Message.user(msg.content)
+                            if (userText.isBlank()) return@mapIndexedNotNull null
+                            Message.user(userText)
                         } else {
                             // Image-only history turns carry no empty text
                             // part (LiteRT-LM rejects empty text), same
                             // guard as the Step 4 current-turn block.
-                            if (msg.content.isNotBlank()) imageContents.add(Content.Text(msg.content))
+                            if (userText.isNotBlank()) imageContents.add(Content.Text(userText))
                             Message.user(Contents.of(imageContents))
                         }
                     }
@@ -1188,7 +1375,13 @@ class LiteRTLmProvider @Inject constructor(
             Timber.w(e, "LiteRTLmProvider: failed to extract text from message")
             ""
         }
-        return Normalizer.normalize(raw, Normalizer.Form.NFC)
+        // ASCII fast-path: skips ICU Normalizer allocation on the majority of streamed tokens.
+        for (i in 0 until raw.length) {
+            if (raw[i].code >= 0x80) {
+                return Normalizer.normalize(raw, Normalizer.Form.NFC)
+            }
+        }
+        return raw
     }
 
     /**

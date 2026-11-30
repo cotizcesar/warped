@@ -112,7 +112,24 @@ class ChatViewModel @Inject constructor(
     private val libraryContext: com.warped.domain.rag.RetrieveContextUseCase? = null,
     /** On-device image generation (optional: tests omit it). */
     private val imageEngine: com.warped.data.local.imagegen.ImageGenerationEngine? = null,
+    /** On-device neural voice synthesis (optional: tests omit it). */
+    private val voiceGenEngine: com.warped.data.local.voicegen.VoiceGenerationEngine? = null,
+    /** On-device neural music generation (optional: tests omit it). */
+    private val musicGenEngine: com.warped.data.local.musicgen.MusicGenerationEngine? = null,
+    /** Inline user confirmation gate for ACTION tools (optional: tests omit it). */
+    private val toolConfirmationGate: com.warped.data.agentic.ToolConfirmationGate? = null,
 ) : ViewModel() {
+
+    val pendingToolConfirmation: StateFlow<com.warped.data.agentic.PendingToolConfirmation?> =
+        toolConfirmationGate?.pending ?: MutableStateFlow(null)
+
+    fun respondToToolConfirmation(id: String, approved: Boolean) {
+        toolConfirmationGate?.respond(id, approved)
+    }
+
+    fun setToolConfirmationUiAttached(attached: Boolean) {
+        toolConfirmationGate?.setUiAttached(attached)
+    }
 
     // 48-01 (PERF-14): single-owner sub-states. Each field is written ONLY
     // by its owner updater (updateTranscript/updateInput/updateConnection);
@@ -204,7 +221,7 @@ class ChatViewModel @Inject constructor(
     @Deprecated("PERF-14 shim: collect transcriptState/inputState/connectionState instead")
     @Suppress("DEPRECATION")
     val uiState: StateFlow<ChatUiState> = combine(_transcript, _input, _connection, ::combineSnapshot)
-        .stateIn(viewModelScope, SharingStarted.Eagerly, combineSnapshot(ChatTranscriptState(), ChatInputState(), ChatConnectionState()))
+        .stateIn(viewModelScope, SharingStarted.Lazily, combineSnapshot(ChatTranscriptState(), ChatInputState(), ChatConnectionState()))
 
     @Suppress("DEPRECATION")
     private fun snapshot(): ChatUiState =
@@ -346,17 +363,39 @@ class ChatViewModel @Inject constructor(
 
     init {
         // Hands-free loop: a finished answer is read aloud; when reading ends
-        // (or there is nothing to read) listening resumes.
+        // (or there is nothing to read) listening resumes. Generated-image
+        // turns announce a clean completion message instead of raw Prompt metadata.
         speechReader?.let { reader ->
             viewModelScope.launch(coroutineExceptionHandler) {
                 var wasGenerating = false
+                var lastSpokenId: String? = null
                 _input.collect { st ->
                     if (wasGenerating && !st.isGenerating && _handsFree.value) {
-                        val last = _transcript.value.messages.lastOrNull()
-                        if (last != null && last.role == Role.ASSISTANT && last.content.isNotBlank()) {
-                            reader.toggle(last.id, last.content)
+                        if (suppressNextHandsFreeRead) {
+                            suppressNextHandsFreeRead = false
                         } else {
-                            startDictation()
+                            val hasError = _connection.value.modelLoadError != null || _transcript.value.error != null
+                            if (hasError) {
+                                _liveVoicePaused.value = true
+                            } else {
+                                val last = _transcript.value.messages.lastOrNull()
+                                if (last != null && last.role == Role.ASSISTANT && last.content.isNotBlank() && last.id != lastSpokenId) {
+                                    lastSpokenId = last.id
+                                    val isGeneratedImage = com.warped.ui.chat.imagegen.ChatImageGeneration.promptOf(last) != null
+                                    val spokenText = if (isGeneratedImage) {
+                                        context.getString(R.string.hands_free_image_ready)
+                                    } else {
+                                        last.content
+                                    }
+                                    reader.toggle(last.id, spokenText)
+                                    // If speech stripped to empty, resume listening directly.
+                                    if (reader.speakingId.value == null && !_liveVoicePaused.value && !_isListening.value) {
+                                        startDictation()
+                                    }
+                                } else if (!_liveVoicePaused.value && !_isListening.value) {
+                                    startDictation()
+                                }
+                            }
                         }
                     }
                     wasGenerating = st.isGenerating
@@ -365,9 +404,13 @@ class ChatViewModel @Inject constructor(
             viewModelScope.launch(coroutineExceptionHandler) {
                 var previous: String? = null
                 reader.speakingId.collect { id ->
-                    if (previous != null && id == null && _handsFree.value && !_input.value.isGenerating) {
-                        handsFreeRetries = 0
-                        startDictation()
+                    if (previous != null && id == null && _handsFree.value && !_liveVoicePaused.value && !_input.value.isGenerating) {
+                        if (suppressNextHandsFreeAutoResume) {
+                            suppressNextHandsFreeAutoResume = false
+                        } else if (!_isListening.value) {
+                            handsFreeRetries = 0
+                            startDictation()
+                        }
                     }
                     previous = id
                 }
@@ -487,6 +530,11 @@ class ChatViewModel @Inject constructor(
                             modelId !in everLoadedPaths &&
                             engineManager.getActiveEngine()?.modelPath != modelId,
                         loadedInstanceId = local.instanceId ?: it.loadedInstanceId,
+                        activeModelSupportsTools = supportsToolsFor(
+                            localId = modelId,
+                            remoteProvider = it.selectedRemoteProvider,
+                            remoteId = it.selectedRemoteModelId,
+                        ),
                     )
                 }
                 updateInput {
@@ -500,6 +548,11 @@ class ChatViewModel @Inject constructor(
                     it.copy(
                         selectedRemoteModelId = remote.modelId,
                         selectedRemoteProvider = remote.providerType,
+                        activeModelSupportsTools = supportsToolsFor(
+                            localId = it.selectedLocalModelId,
+                            remoteProvider = remote.providerType,
+                            remoteId = remote.modelId,
+                        ),
                     )
                 }
                 updateInput {
@@ -631,11 +684,117 @@ class ChatViewModel @Inject constructor(
         }
     }
 
+    fun clearInput() {
+        updateInputTextExternal { it.copy(inputText = "") }
+    }
+
     fun sendMessage(text: String, images: List<Uri> = emptyList(), audioBytes: ByteArray? = null) {
+        // Active creative audio modes (Voice Synthesis / Music Generation) route directly into their engines.
+        val audioMode = creativeAudio.activeMode.value
+        if (audioMode != null && text.isNotBlank() && !_input.value.isGenerating) {
+            stopDictation()
+            val trimmed = text.trim()
+            when (audioMode) {
+                com.warped.ui.chat.creative.CreativeAudioKind.VOICE -> {
+                    if (!creativeAudio.isVoiceModelInstalled()) {
+                        creativeAudio.clearMode()
+                        _events.tryEmit(ChatEvent.Snackbar(context.getString(R.string.creative_voice_not_installed)))
+                        return
+                    }
+                    creativeAudio.generateVoice(trimmed)
+                }
+                com.warped.ui.chat.creative.CreativeAudioKind.MUSIC -> {
+                    if (!creativeAudio.isMusicModelInstalled()) {
+                        creativeAudio.clearMode()
+                        _events.tryEmit(ChatEvent.Snackbar(context.getString(R.string.creative_music_not_installed)))
+                        return
+                    }
+                    creativeAudio.generateMusic(trimmed)
+                }
+            }
+            return
+        }
         // `this.images`: the attachment parameter shadows the image-generation delegate.
         if (this.images.mode.value && this.images.available && text.isNotBlank() && !_input.value.isGenerating) {
-            this.images.generate(text.trim())
+            if (!this.images.modelInstalled()) {
+                this.images.toggleMode()
+                _events.tryEmit(ChatEvent.Snackbar(context.getString(R.string.imagegen_not_installed_notice)))
+                return
+            }
+            stopDictation()
+            val trimmed = text.trim()
+            if (images.isNotEmpty()) {
+                this.images.generateWithPhotoUri(prompt = trimmed, displayText = trimmed, photoUri = images.first())
+            } else {
+                this.images.generate(trimmed)
+            }
             return
+        }
+        // Explicit slash commands for voice (/speak, /voz) and music (/music, /musica).
+        val trimmedForSlash = text.trim()
+        if (audioMode == null && !this.images.mode.value && !_input.value.isGenerating && audioBytes == null) {
+            val speakArg = listOf("/speak ", "/voz ").firstNotNullOfOrNull { pfx ->
+                if (trimmedForSlash.startsWith(pfx, ignoreCase = true)) trimmedForSlash.substring(pfx.length).trim() else null
+            }
+            if (!speakArg.isNullOrBlank() && creativeAudio.voiceAvailable) {
+                if (!creativeAudio.isVoiceModelInstalled()) {
+                    _events.tryEmit(ChatEvent.Snackbar(context.getString(R.string.creative_voice_not_installed)))
+                    return
+                }
+                stopDictation()
+                creativeAudio.generateVoice(script = speakArg, displayText = trimmedForSlash)
+                return
+            }
+            val musicArg = listOf("/music ", "/musica ").firstNotNullOfOrNull { pfx ->
+                if (trimmedForSlash.startsWith(pfx, ignoreCase = true)) trimmedForSlash.substring(pfx.length).trim() else null
+            }
+            if (!musicArg.isNullOrBlank() && creativeAudio.musicAvailable) {
+                if (!creativeAudio.isMusicModelInstalled()) {
+                    _events.tryEmit(ChatEvent.Snackbar(context.getString(R.string.creative_music_not_installed)))
+                    return
+                }
+                stopDictation()
+                creativeAudio.generateMusic(prompt = musicArg, displayText = trimmedForSlash)
+                return
+            }
+        }
+        // Explicit slash commands (/imagine, /imagen, /image, /draw, /dibuja) remain direct user commands.
+        // Natural-language chat turns are never regex-hijacked behind the model's back.
+        val isExplicitImageSlash = trimmedForSlash.startsWith("/imagine ", ignoreCase = true) ||
+            trimmedForSlash.startsWith("/imagen ", ignoreCase = true) ||
+            trimmedForSlash.startsWith("/image ", ignoreCase = true) ||
+            trimmedForSlash.startsWith("/draw ", ignoreCase = true) ||
+            trimmedForSlash.startsWith("/dibuja ", ignoreCase = true)
+        if (!this.images.mode.value &&
+            isExplicitImageSlash &&
+            this.images.available &&
+            !_input.value.isGenerating &&
+            audioBytes == null &&
+            _attachedDocument.value?.takeIf { it.status == AttachStatus.READY } == null
+        ) {
+            if (!this.images.modelInstalled()) {
+                _events.tryEmit(ChatEvent.Snackbar(context.getString(R.string.imagegen_not_installed_notice)))
+                return
+            }
+            val detectedPrompt = com.warped.ui.chat.imagegen.ImageIntentDetector.extractPrompt(trimmedForSlash)
+            if (detectedPrompt != null) {
+                stopDictation()
+                if (images.isNotEmpty()) {
+                    this.images.generateWithPhotoUri(
+                        prompt = detectedPrompt,
+                        displayText = trimmedForSlash,
+                        photoUri = images.first(),
+                        captionTitle = detectedPrompt,
+                    )
+                } else {
+                    this.images.generate(
+                        prompt = detectedPrompt,
+                        displayText = trimmedForSlash,
+                        captionTitle = detectedPrompt,
+                    )
+                }
+                return
+            }
         }
         // CR-03: sending while listening tears the recognizer down first.
         // Otherwise it keeps listening with no on-screen stop affordance
@@ -733,7 +892,7 @@ class ChatViewModel @Inject constructor(
             // process or a Stop never loses what was already generated.
             var draftRowId: Long? = null
             var draftConversationId: Long? = null
-            var lastDraftSave = 0L
+            var lastDraftSave = System.currentTimeMillis()
             var latestVisibleContent = ""
             var turnFinished = false
             // Foreground keep-alive (shortService) for the whole turn so a
@@ -789,6 +948,7 @@ class ChatViewModel @Inject constructor(
                     text,
                     hasMedia = images.isNotEmpty() || audioBytes != null || sendableDocument != null,
                 )
+                draftConversationId = conversationId
                 chatRepository.saveMessage(conversationId, userMessage)
                 // 2026-10-04: first send claims the fresh (model-less) row
                 // for the chosen model — history keeps which model served
@@ -851,6 +1011,10 @@ class ChatViewModel @Inject constructor(
                 // turn INCLUDING armed ones, so armed turns normally carry
                 // both pre-search and loop image sources.
                 val loopImages = mutableListOf<String>()
+                val loopToolRecords = mutableListOf<com.warped.domain.model.ToolCallRecord>()
+                val generatedToolImages = mutableListOf<String>()
+                var generatedToolAudioPath: String? = null
+                var generatedToolAudioDurationMs = 0L
                 var modelOnlyNotice: ModelOnlyNotice? = null
                 var modelOnlySourceCount: Int = 1
                 // Grounding precedence (threat T-53-05): single decision
@@ -865,104 +1029,11 @@ class ChatViewModel @Inject constructor(
                     Timber.w(e, "Chat: override read failed, falling back to global")
                     null
                 }
-                val doGround = GroundingPrecedence.shouldGround(
-                    perChat = perChatOverride,
-                    global = webGroundingEnabled,
-                )
-                if (doGround) {
-                    val groundedUrls = UrlDetector.allUrls(userMessage.content)
-                    if (groundedUrls.isNotEmpty()) {
-                        updateInput {
-                            it.copy(
-                                isFetchingWeb = true,
-                                webFetchProgress = WebFetchProgress(
-                                    done = 0,
-                                    total = groundedUrls.size,
-                                    perSource = groundedUrls.map { url ->
-                                        SourceFetchState(url, PerSourceStatus.LOADING)
-                                    },
-                                ),
-                            )
-                        }
-                        try {
-                            val contextSize = state.generationParameters.contextSize
-                            when (
-                                val result = multiUrlFetcher.fetchAll(
-                                    urls = groundedUrls,
-                                    contextSize = contextSize,
-                                    onProgress = { done, total ->
-                                        updateInput { s ->
-                                            s.copy(
-                                                webFetchProgress = s.webFetchProgress?.copy(
-                                                    done = done,
-                                                    total = total,
-                                                ),
-                                            )
-                                        }
-                                    },
-                                )
-                            ) {
-                                is MultiUrlResult.Fused -> {
-                                    requestUserText = GroundingPrompt.augment(
-                                        requestUserText,
-                                        result.block,
-                                        groundingEnabled = doGround,
-                                    )
-                                    groundedSources = result.okUrls
-                                    // Phase 53 (SRC-02): CR-01 — persist the fusion-time
-                                    // details union directly (resolved URLs + text
-                                    // survive redirects). The legacy pasted-key
-                                    // lookup is fallback-only for hand-built Fused
-                                    // carriers that predate details.
-                                    groundedSourceDetails = if (result.details.isNotEmpty()) {
-                                        result.details
-                                    } else {
-                                        buildSourceDetails(groundedUrls, result)
-                                    }
-                                    val skipped = result.skippedUrls.toSet()
-                                    // Terminal per-source snapshot: records OK/OMITIDA
-                                    // into progress state (FETCH-02 no-silent-drops
-                                    // contract). Transient by construction — the
-                                    // enclosing finally clears progress right after —
-                                    // and not rendered in Phase 52 (chip is
-                                    // counts-only per UI-SPEC); kept as the recorded
-                                    // state for Phase 53 bottom-sheet consumers.
-                                    updateInput { s ->
-                                        s.copy(
-                                            webFetchProgress = s.webFetchProgress?.copy(
-                                                done = groundedUrls.size,
-                                                perSource = groundedUrls.map { url ->
-                                                    SourceFetchState(
-                                                        url,
-                                                        if (url in skipped) {
-                                                            PerSourceStatus.OMITIDA
-                                                        } else {
-                                                            PerSourceStatus.OK
-                                                        },
-                                                    )
-                                                },
-                                            ),
-                                        )
-                                    }
-                                }
-                                is MultiUrlResult.AllFailed -> {
-                                    modelOnlyNotice = when (result.reason) {
-                                        GroundingResult.Reason.OFFLINE -> ModelOnlyNotice.OFFLINE
-                                        GroundingResult.Reason.FETCH_FAILED -> ModelOnlyNotice.FETCH_FAILED
-                                    }
-                                    modelOnlySourceCount = groundedUrls.size
-                                }
-                            }
-                        } finally {
-                            updateInput { it.copy(isFetchingWeb = false, webFetchProgress = null) }
-                        }
-                    }
-                    // User decision 2026-10-03: no heuristic pre-search.
-                    // The app never searches on the model's behalf — only
-                    // user-pasted URLs fetch (branch above) and the armed
-                    // agentic loop (capable models only) searches mid-turn.
-                    // The model decides; the NeedsWeb gate is gone.
-                }
+                // Model-driven tooling contract: the app NEVER pre-fetches URLs or
+                // pre-searches on the model's behalf. Only tool-capable models receive
+                // tools (web_search, web_fetch, read_text_file, search_library,
+                // calculate, get_current_datetime) and decide themselves when to call them.
+                // Non-tool-capable models run purely on weights with zero spoofed tooling.
 
                 val selectedProvider = effectiveProvider
                 val modelId = effectiveModelId
@@ -1012,11 +1083,18 @@ class ChatViewModel @Inject constructor(
                         modelId
                     )
                     else -> {
-                        val activeEndpoint = state.endpoints.firstOrNull {
-                            it.apiType == selectedProvider && it.modelId == modelId
-                        } ?: endpointRepository.getActive()?.takeIf {
-                            it.apiType == selectedProvider && it.modelId == modelId
-                        } ?: throw IllegalStateException("No endpoint selected")
+                        val selectedEndpointId = activeModelSelection.remoteSelection.value.endpointId
+                        val activeEndpoint = (if (selectedEndpointId != null) {
+                            state.endpoints.firstOrNull { it.id == selectedEndpointId }
+                        } else null)
+                            ?: state.endpoints.firstOrNull {
+                                it.apiType == selectedProvider && it.modelId == modelId
+                            }
+                            ?: endpointRepository.getActive()?.takeIf {
+                                it.apiType == selectedProvider
+                            }
+                            ?: state.endpoints.firstOrNull { it.apiType == selectedProvider }
+                            ?: throw IllegalStateException("No endpoint selected")
 
                         providerRouter.resolveHelper(activeEndpoint, modelId)
                     }
@@ -1087,9 +1165,27 @@ class ChatViewModel @Inject constructor(
                         ),
                     )
                 }
+                val modelCallsTools = supportsToolsFor(
+                    localId = if (selectedProvider == ProviderType.LITE_RT_LM) modelId else null,
+                    remoteProvider = if (selectedProvider != ProviderType.LITE_RT_LM) selectedProvider else null,
+                    remoteId = if (selectedProvider != ProviderType.LITE_RT_LM) modelId else null,
+                )
                 val sentDocBlock: String? = sendableDocument?.block
                 if (sendableDocument != null) {
-                    requestUserText = DocumentPrompt.augmentWithDocument(requestUserText, sendableDocument.block)
+                    if (modelCallsTools) {
+                        // Tool-capable models receive a compact attachment pointer and call
+                        // `read_text_file` themselves instead of stuffing raw text into the prompt.
+                        requestUserText = buildString {
+                            if (requestUserText.isNotBlank()) {
+                                append(requestUserText)
+                                append("\n\n")
+                            }
+                            append("[Attached document: \"${sendableDocument.filename}\". Call read_text_file with filename=\"${sendableDocument.filename}\" if you need to read its contents.]")
+                        }
+                    } else {
+                        // Non-tool models receive bounded direct attachment text (user-attached file).
+                        requestUserText = DocumentPrompt.augmentWithDocument(requestUserText, sendableDocument.block)
+                    }
                     groundedSourceDetails = groundedSourceDetails + GroundedSource(
                         url = DOCUMENT_SOURCE_PREFIX + sendableDocument.filename,
                         extractedText = sendableDocument.text,
@@ -1110,10 +1206,14 @@ class ChatViewModel @Inject constructor(
                         )
                     }
                 }
-                // Library RAG: "Use my library" fuses top BM25 excerpts ([L1]..) + Sources rows.
-                libraryContext?.invoke(userMessage.content, state.generationParameters.contextSize, state.generationParameters.maxTokens)?.let { lib ->
-                    requestUserText = lib.fuse(requestUserText, userMessage.content)
-                    groundedSourceDetails = groundedSourceDetails + lib.sources
+                // Library RAG: tool-capable local models call `search_library` on demand
+                // instead of pre-stuffing BM25 chunks into every turn; non-tool/remote paths
+                // keep direct library context fusion when enabled.
+                if (!(modelCallsTools && selectedProvider == ProviderType.LITE_RT_LM)) {
+                    libraryContext?.invoke(userMessage.content, state.generationParameters.contextSize, state.generationParameters.maxTokens)?.let { lib ->
+                        requestUserText = lib.fuse(requestUserText, userMessage.content)
+                        groundedSourceDetails = groundedSourceDetails + lib.sources
+                    }
                 }
                 val historyMessages = _transcript.value.messages
                 // Gate on "the user text was augmented" (grounding OR a fused
@@ -1256,11 +1356,23 @@ class ChatViewModel @Inject constructor(
                                     loopImages += image
                                 }
                             }
+                            token.record?.let { rec ->
+                                loopToolRecords += rec
+                                rec.generatedImageDataUrl?.let { img ->
+                                    if (img !in generatedToolImages) {
+                                        generatedToolImages += img
+                                    }
+                                }
+                                rec.generatedAudioPath?.let { path ->
+                                    generatedToolAudioPath = path
+                                    generatedToolAudioDurationMs = rec.generatedAudioDurationMs
+                                }
+                            }
                         }
                         is StreamToken.Delta -> {
                             tokenBuffer.add(token.content)
                             val now = System.currentTimeMillis()
-                            if (now - lastEmitTime >= 50) {
+                            if (now - lastEmitTime >= 16) {
                                 val chunk = tokenBuffer.joinToString("")
                                 rawBuffer.append(chunk)
                                 val (cleanContent, reasoning) = parseThinkBlocks(
@@ -1301,7 +1413,7 @@ class ChatViewModel @Inject constructor(
                             if (token.delta.isNotEmpty()) {
                                 liveThought.append(token.delta)
                                 val now = System.currentTimeMillis()
-                                if (now - lastThoughtEmitTime >= 50) {
+                                if (now - lastThoughtEmitTime >= 32) {
                                     lastThoughtEmitTime = now
                                     updateTranscript {
                                         it.copy(
@@ -1319,7 +1431,13 @@ class ChatViewModel @Inject constructor(
                             // persists exactly one assistant message. Legacy
                             // Role.TOOL rows are read-only history, never
                             // produced here.
-                            if (content.isNotBlank() || finalReasoning.isNotBlank()) {
+                            if (content.isNotBlank() ||
+                                finalReasoning.isNotBlank() ||
+                                !token.reasoning.isNullOrBlank() ||
+                                generatedToolImages.isNotEmpty() ||
+                                generatedToolAudioPath != null ||
+                                loopToolRecords.isNotEmpty()
+                            ) {
                                 // Quick-task (agentic-rows): loop-turn rows
                                 // merge with the pre-search details in the
                                 // SAME shape (details union distinct by URL,
@@ -1346,11 +1464,15 @@ class ChatViewModel @Inject constructor(
                                     tokenCount = content.length / 4,
                                     reasoning = finalReasoning.ifEmpty { token.reasoning },
                                     stats = token.stats,
+                                    imageUris = generatedToolImages.toList(),
+                                    audioPath = generatedToolAudioPath,
+                                    audioDurationMs = generatedToolAudioDurationMs,
                                     groundedSources = allSources,
                                     groundedSourceDetails = allDetails,
                                     groundedImages = allImages,
                                     modelOnlyNotice = modelOnlyNotice,
                                     modelOnlySourceCount = modelOnlySourceCount,
+                                    toolCalls = loopToolRecords.toList(),
                                 )
                                 updateTranscript {
                                     it.copy(
@@ -1408,6 +1530,9 @@ class ChatViewModel @Inject constructor(
                                 // drivers emit ToolCompleted into this same
                                 // turn; exactly one Done runs per user
                                 // turn, so no loop-turn flag is needed.)
+                                if (generatedToolImages.isNotEmpty() && selectedProvider == ProviderType.LITE_RT_LM) {
+                                    refreshActiveBackend()
+                                }
                                 if (turnPersisted) {
                                     viewModelScope.launch(coroutineExceptionHandler) {
                                         try {
@@ -1425,13 +1550,14 @@ class ChatViewModel @Inject constructor(
                                     }
                                 }
                             } else {
-                                // Silent turn (user report 2026-10-03: a
-                                // thought-only turn with the toggle off
-                                // vanished without a trace — no bubble, no
-                                // message, draft lost). Clear streaming
-                                // state so the bubble does not hang, say so
-                                // explicitly, and restore the draft so a
-                                // retry is one tap.
+                                // Silent turn: clear streaming state, drop orphan draft row,
+                                // and restore composer draft (unless in Live Voice where stale
+                                // composer text would concatenate onto the next spoken utterance).
+                                turnFinished = true
+                                draftRowId?.let { id ->
+                                    runCatching { chatRepository.deleteAssistantDraft(id) }
+                                    draftRowId = null
+                                }
                                 updateTranscript {
                                     it.copy(
                                         streamingContent = "",
@@ -1443,7 +1569,7 @@ class ChatViewModel @Inject constructor(
                                     it.copy(
                                         isGenerating = false,
                                         toolCallActive = null,
-                                        inputText = text,
+                                        inputText = if (_handsFree.value) "" else text,
                                     )
                                 }
                                 _events.tryEmit(
@@ -1578,7 +1704,10 @@ class ChatViewModel @Inject constructor(
             return
         }
         var myJob: Job? = null
-        myJob = viewModelScope.launch(coroutineExceptionHandler) {
+        myJob = viewModelScope.launch(
+            context = coroutineExceptionHandler,
+            start = kotlinx.coroutines.CoroutineStart.LAZY,
+        ) {
             val msgs = _transcript.value.messages
             val idx = msgs.indexOfFirst {
                 it.id == assistantMessageId && it.modelOnlyNotice == ModelOnlyNotice.OFFLINE
@@ -1676,6 +1805,7 @@ class ChatViewModel @Inject constructor(
             }
         }
         retryJob = myJob
+        myJob.start()
     }
 
     /**
@@ -1691,7 +1821,9 @@ class ChatViewModel @Inject constructor(
         // Phase 50: cancel the in-flight grounding fetch BEFORE the helper's
         // transport stop (same snapshot-then-null ordering).
         try { fetcher.cancel() } catch (e: Exception) { Timber.e(e, "Chat: fetch cancel failed") }
+        toolConfirmationGate?.cancelPending()
         images.cancel()
+        creativeAudio.cancel()
         val helper = activeHelper
         activeHelper = null
         try {
@@ -1717,14 +1849,21 @@ class ChatViewModel @Inject constructor(
         updateInput { it.copy(isGenerating = false, isFetchingWeb = false, webFetchProgress = null, toolCallActive = null) }
     }
 
+    private var selectConversationJob: Job? = null
+
     fun selectConversation(conversationId: Long) {
+        // Stop any active Live Voice session before switching chats so TTS/mic never
+        // speak or reactivate on the newly opened conversation.
+        endLiveVoice()
         // An answer still streaming for the previous chat would otherwise
         // render into (and append to) the newly opened one.
         if (_input.value.isGenerating) stopGeneration()
         // Phase 70 fix (WR-03): per-turn attachment must not leak across
-        // conversation boundaries — drop it before loading the new state.
+        // conversation boundaries — invalidate any in-flight SAF read too.
+        attachSeq.incrementAndGet()
         _attachedDocument.value = null
-        viewModelScope.launch(coroutineExceptionHandler) {
+        selectConversationJob?.cancel()
+        selectConversationJob = viewModelScope.launch(coroutineExceptionHandler) {
             val result = chatRepository.loadConversation(conversationId)
             if (result != null) {
                 val (conversation, messages) = result
@@ -1779,6 +1918,15 @@ class ChatViewModel @Inject constructor(
                 }
                 updateConnection {
                     val isLocalConv = conversation.providerType == ProviderType.LITE_RT_LM
+                    val supportsTools = if (conversation.modelId != null && !modelMissing) {
+                        supportsToolsFor(
+                            localId = if (isLocalConv) conversation.modelId else null,
+                            remoteProvider = if (!isLocalConv) conversation.providerType else null,
+                            remoteId = if (!isLocalConv) conversation.modelId else null,
+                        )
+                    } else {
+                        false
+                    }
                     it.copy(
                         selectedLocalModelId = if (isLocalConv) conversation.modelId else null,
                         selectedRemoteModelId = if (!isLocalConv) conversation.modelId else null,
@@ -1787,6 +1935,7 @@ class ChatViewModel @Inject constructor(
                         conversationProviderType = conversation.providerType,
                         modelUnavailable = modelMissing,
                         webOverride = webOverride,
+                        activeModelSupportsTools = supportsTools,
                     )
                 }
                 if (conversation.modelId != null && !modelMissing) {
@@ -1858,7 +2007,11 @@ class ChatViewModel @Inject constructor(
                     // 2026-11-27) — the model loads on the first send, so just
                     // opening the app/chat never claims 0.6–2.5 GB.
                     val lowRam = runCatching { engineManager.isLowRamDevice() }.getOrDefault(false)
-                    if (!lowRam && conversation.providerType == ProviderType.LITE_RT_LM &&
+                    val convModelSize = _connection.value.localModels
+                        .firstOrNull { it.filePath == conversation.modelId }?.sizeBytes
+                    val fitsForEagerMount = convModelSize == null || memoryChecker.canLoadModel(convModelSize)
+                    if (!lowRam && fitsForEagerMount &&
+                        conversation.providerType == ProviderType.LITE_RT_LM &&
                         engineManager.getActiveEngine()?.modelPath != conversation.modelId) {
                         val mountPath = conversation.modelId
                         activeModelSelection.markLocalLoading(mountPath)
@@ -1873,50 +2026,54 @@ class ChatViewModel @Inject constructor(
         }
     }
 
-    fun newConversation() {
+    fun newConversation(preserveSelection: Boolean = false) {
+        endLiveVoice()
         _systemPrompt.value = null
         // 2026-10-04: New chat stops everything first — an in-flight
         // turn must never stream its answer into the fresh chat (nor
         // keep the transport/engine busy while the user picks).
         stopGeneration()
-        // 2026-10-04: free EVERYTHING, server-side included — a previous
-        // remote model must not linger on the server GPU. Fire-and-forget
-        // off-main (cleanUp blocks on the unload call); the state below
-        // already reads unloaded, so nothing waits on it.
-        val loadedInstance = _connection.value.loadedInstanceId
-        val remoteProvider = _connection.value.selectedRemoteProvider
-        val remoteModel = _connection.value.selectedRemoteModelId
-        if (loadedInstance != null && remoteProvider == ProviderType.LM_STUDIO && remoteModel != null) {
-            viewModelScope.launch(coroutineExceptionHandler + Dispatchers.IO) {
-                try {
-                    val endpoint = endpointRepository.getActive()
-                        ?.takeIf { it.apiType == remoteProvider && it.modelId == remoteModel }
-                        ?: return@launch
-                    val helper = providerRouter.resolveHelper(endpoint, remoteModel)
-                    val lm = helper as? LmStudioHelper ?: return@launch
-                    if (lm.getInstanceId() == loadedInstance) lm.cleanUp()
-                } catch (e: Exception) {
-                    Timber.e(e, "Chat: new-chat server unload failed")
+        if (!preserveSelection) {
+            // 2026-10-04: free EVERYTHING, server-side included — a previous
+            // remote model must not linger on the server GPU. Fire-and-forget
+            // off-main (cleanUp blocks on the unload call); the state below
+            // already reads unloaded, so nothing waits on it.
+            val loadedInstance = _connection.value.loadedInstanceId
+            val remoteProvider = _connection.value.selectedRemoteProvider
+            val remoteModel = _connection.value.selectedRemoteModelId
+            if (loadedInstance != null && remoteProvider == ProviderType.LM_STUDIO && remoteModel != null) {
+                viewModelScope.launch(coroutineExceptionHandler + Dispatchers.IO) {
+                    try {
+                        val endpoint = endpointRepository.getActive()
+                            ?.takeIf { it.apiType == remoteProvider && it.modelId == remoteModel }
+                            ?: return@launch
+                        val helper = providerRouter.resolveHelper(endpoint, remoteModel)
+                        val lm = helper as? LmStudioHelper ?: return@launch
+                        if (lm.getInstanceId() == loadedInstance) lm.cleanUp()
+                    } catch (e: Exception) {
+                        Timber.e(e, "Chat: new-chat server unload failed")
+                    }
                 }
             }
+            unloadLocalModels()
+            // 2026-10-04: New chat drops the model entirely — memory is
+            // freed above and BOTH selections clear, so the user must pick
+            // from the existing selector (collectors drive the connection
+            // to unselected: input locked, traffic light GRAY). Persisted
+            // selections are removed too, so a restart also opens unselected.
+            activeModelSelection.disconnectLocal()
+            activeModelSelection.clearRemote()
+            // 2026-10-04: freeze the auto-select seen-set on today's files
+            // so the observeModels hook does NOT reselect behind the user's
+            // back; a genuinely NEW download/import (path never seen) still
+            // auto-selects. Remote re-probes on next pick.
+            autoSelectSeenPaths += _connection.value.localModels.map { it.filePath }
+            suppressAutoSelect = true
+            lastProbedEndpointId = null
         }
-        unloadLocalModels()
-        // 2026-10-04: New chat drops the model entirely — memory is
-        // freed above and BOTH selections clear, so the user must pick
-        // from the existing selector (collectors drive the connection
-        // to unselected: input locked, traffic light GRAY). Persisted
-        // selections are removed too, so a restart also opens unselected.
-        activeModelSelection.disconnectLocal()
-        activeModelSelection.clearRemote()
-        // 2026-10-04: freeze the auto-select seen-set on today's files
-        // so the observeModels hook does NOT reselect behind the user's
-        // back; a genuinely NEW download/import (path never seen) still
-        // auto-selects. Remote re-probes on next pick.
-        autoSelectSeenPaths += _connection.value.localModels.map { it.filePath }
-        suppressAutoSelect = true
-        lastProbedEndpointId = null
         pendingWebOverride = null
         // Phase 70 fix (WR-03): see selectConversation — same leak guard.
+        attachSeq.incrementAndGet()
         _attachedDocument.value = null
         updateTranscript {
             it.copy(
@@ -2039,20 +2196,31 @@ class ChatViewModel @Inject constructor(
         // A generated image answer regenerates as an image (new seed), not as text.
         val last = messages.lastOrNull()
         val imagePrompt = com.warped.ui.chat.imagegen.ChatImageGeneration.promptOf(last)
-        truncateFrom(lastUserIndex)
-        if (imagePrompt != null && images.available) {
-            val title = last!!.content.substringBefore("\n").substringAfter(": ", "").ifBlank { null }
-            // Photo answers restyle the same photo again (it lives in the user turn).
-            val userPhoto = messages[lastUserIndex].imageUris.firstOrNull()
-            val strength = com.warped.ui.chat.imagegen.ChatImageGeneration.strengthOf(last)
-            val source = if (strength != null && userPhoto != null) com.warped.ui.chat.imagegen.ChatImageGeneration.bitmapOf(userPhoto) else null
-            images.generate(
-                imagePrompt, displayText = userText, captionTitle = title,
-                source = source, strength = strength ?: 0.8f,
-                userImages = if (source != null) listOfNotNull(userPhoto) else emptyList(),
-            )
-        } else {
-            sendMessage(userText)
+        if (imagePrompt != null && images.available && !images.modelInstalled()) {
+            _events.tryEmit(ChatEvent.Snackbar(context.getString(R.string.imagegen_not_installed_notice)))
+            return
+        }
+        viewModelScope.launch(coroutineExceptionHandler) {
+            // Await DB truncation before re-sending so deleteMessagesFrom can never race
+            // and wipe the newly persisted regenerated turn.
+            truncateFromSuspend(lastUserIndex)
+            if (imagePrompt != null && images.available) {
+                val title = last!!.content.substringBefore("\n").substringAfter(": ", "").ifBlank { null }
+                val userPhoto = messages[lastUserIndex].imageUris.firstOrNull()
+                val strength = com.warped.ui.chat.imagegen.ChatImageGeneration.strengthOf(last)
+                val source = if (strength != null && userPhoto != null) {
+                    withContext(Dispatchers.IO) {
+                        com.warped.ui.chat.imagegen.ChatImageGeneration.bitmapOf(userPhoto)
+                    }
+                } else null
+                images.generate(
+                    imagePrompt, displayText = userText, captionTitle = title,
+                    source = source, strength = strength ?: 0.8f,
+                    userImages = if (source != null) listOfNotNull(userPhoto) else emptyList(),
+                )
+            } else {
+                sendMessage(userText)
+            }
         }
     }
 
@@ -2071,11 +2239,6 @@ class ChatViewModel @Inject constructor(
         updateInputTextExternal { it.copy(inputText = text) }
     }
 
-    /**
-     * Removes messages[index..] from transcript and DB. DB rows are cut by
-     * creation time (in-session messages carry UUID ids, not row ids), and
-     * the history epoch bump makes the local engine rebuild its context.
-     */
     private fun truncateFrom(index: Int) {
         val removed = _transcript.value.messages.drop(index)
         if (removed.isEmpty()) return
@@ -2088,6 +2251,24 @@ class ChatViewModel @Inject constructor(
                 runCatching { chatRepository.deleteMessagesFrom(conversationId, fromMillis) }
                     .onFailure { Timber.w(it, "Chat: truncate failed") }
             }
+            withContext(Dispatchers.IO) {
+                removed.mapNotNull { it.audioPath }.forEach { deleteVoiceClipFile(it) }
+            }
+        }
+    }
+
+    private suspend fun truncateFromSuspend(index: Int) {
+        val removed = _transcript.value.messages.drop(index)
+        if (removed.isEmpty()) return
+        val conversationId = _transcript.value.conversationId
+        val fromMillis = removed.first().createdAt.toEpochMilli()
+        historyEpoch.incrementAndGet()
+        updateTranscript { it.copy(messages = it.messages.take(index), error = null) }
+        if (conversationId != null) {
+            runCatching { chatRepository.deleteMessagesFrom(conversationId, fromMillis) }
+                .onFailure { Timber.w(it, "Chat: truncate failed") }
+        }
+        withContext(Dispatchers.IO) {
             removed.mapNotNull { it.audioPath }.forEach { deleteVoiceClipFile(it) }
         }
     }
@@ -2157,56 +2338,311 @@ class ChatViewModel @Inject constructor(
     val thermalLevel: kotlinx.coroutines.flow.StateFlow<com.warped.data.local.inference.ThermalMonitor.Level> =
         thermalMonitor?.level ?: kotlinx.coroutines.flow.MutableStateFlow(com.warped.data.local.inference.ThermalMonitor.Level.NONE)
 
+    /** On-device image generation quality preset (Fast 1× / Balanced 2× / High 4×). */
+    val imageQuality: StateFlow<com.warped.data.local.imagegen.ImageQuality> =
+        (runCatching { advancedPreferences.imageQuality }.getOrNull()
+            ?: kotlinx.coroutines.flow.flowOf(com.warped.data.local.imagegen.ImageQuality.DEFAULT))
+            .catch { emit(com.warped.data.local.imagegen.ImageQuality.DEFAULT) }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, com.warped.data.local.imagegen.ImageQuality.DEFAULT)
+
+    fun setImageQuality(quality: com.warped.data.local.imagegen.ImageQuality) {
+        viewModelScope.launch(coroutineExceptionHandler) {
+            advancedPreferences.setImageQuality(quality)
+        }
+    }
+
+    fun cycleImageQuality() {
+        val next = when (imageQuality.value) {
+            com.warped.data.local.imagegen.ImageQuality.FAST -> com.warped.data.local.imagegen.ImageQuality.BALANCED
+            com.warped.data.local.imagegen.ImageQuality.BALANCED -> com.warped.data.local.imagegen.ImageQuality.HIGH
+            com.warped.data.local.imagegen.ImageQuality.HIGH -> com.warped.data.local.imagegen.ImageQuality.FAST
+        }
+        setImageQuality(next)
+    }
+
+    /** Aspect ratio for GGML diffusion checkpoints (1:1 / 2:3 / 3:2). */
+    val imageAspectRatio: StateFlow<com.warped.data.local.imagegen.ImageAspectRatio> =
+        (runCatching { advancedPreferences.imageAspectRatio }.getOrNull()
+            ?: kotlinx.coroutines.flow.flowOf(com.warped.data.local.imagegen.ImageAspectRatio.DEFAULT))
+            .catch { emit(com.warped.data.local.imagegen.ImageAspectRatio.DEFAULT) }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, com.warped.data.local.imagegen.ImageAspectRatio.DEFAULT)
+
+    fun setImageAspectRatio(ratio: com.warped.data.local.imagegen.ImageAspectRatio) {
+        viewModelScope.launch(coroutineExceptionHandler) {
+            advancedPreferences.setImageAspectRatio(ratio)
+        }
+    }
+
+    fun cycleImageAspectRatio() {
+        val next = when (imageAspectRatio.value) {
+            com.warped.data.local.imagegen.ImageAspectRatio.SQUARE -> com.warped.data.local.imagegen.ImageAspectRatio.PORTRAIT
+            com.warped.data.local.imagegen.ImageAspectRatio.PORTRAIT -> com.warped.data.local.imagegen.ImageAspectRatio.LANDSCAPE
+            com.warped.data.local.imagegen.ImageAspectRatio.LANDSCAPE -> com.warped.data.local.imagegen.ImageAspectRatio.SQUARE
+        }
+        setImageAspectRatio(next)
+    }
+
+    /** Neural voice synthesis quality preset (Fast 5× / Balanced 8× / Studio 12×). */
+    val voiceQuality: StateFlow<com.warped.data.local.voicegen.VoiceQuality> =
+        (runCatching { advancedPreferences.voiceQuality }.getOrNull()
+            ?: kotlinx.coroutines.flow.flowOf(com.warped.data.local.voicegen.VoiceQuality.DEFAULT.key))
+            .map { com.warped.data.local.voicegen.VoiceQuality.fromKey(it) }
+            .catch { emit(com.warped.data.local.voicegen.VoiceQuality.DEFAULT) }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, com.warped.data.local.voicegen.VoiceQuality.DEFAULT)
+
+    fun setVoiceQuality(quality: com.warped.data.local.voicegen.VoiceQuality) {
+        viewModelScope.launch(coroutineExceptionHandler) {
+            advancedPreferences.setVoiceQuality(quality.key)
+        }
+    }
+
+    fun cycleVoiceQuality() {
+        val next = when (voiceQuality.value) {
+            com.warped.data.local.voicegen.VoiceQuality.FAST -> com.warped.data.local.voicegen.VoiceQuality.BALANCED
+            com.warped.data.local.voicegen.VoiceQuality.BALANCED -> com.warped.data.local.voicegen.VoiceQuality.STUDIO
+            com.warped.data.local.voicegen.VoiceQuality.STUDIO -> com.warped.data.local.voicegen.VoiceQuality.FAST
+        }
+        setVoiceQuality(next)
+    }
+
+    /** Neural music generation quality preset (Fast / Balanced / Studio CFG 3.5 + top-P 0.90). */
+    val musicQuality: StateFlow<com.warped.data.local.musicgen.MusicQuality> =
+        (runCatching { advancedPreferences.musicQuality }.getOrNull()
+            ?: kotlinx.coroutines.flow.flowOf(com.warped.data.local.musicgen.MusicQuality.DEFAULT.key))
+            .map { com.warped.data.local.musicgen.MusicQuality.fromKey(it) }
+            .catch { emit(com.warped.data.local.musicgen.MusicQuality.DEFAULT) }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, com.warped.data.local.musicgen.MusicQuality.DEFAULT)
+
+    fun setMusicQuality(quality: com.warped.data.local.musicgen.MusicQuality) {
+        viewModelScope.launch(coroutineExceptionHandler) {
+            advancedPreferences.setMusicQuality(quality.key)
+        }
+    }
+
+    fun cycleMusicQuality() {
+        val next = when (musicQuality.value) {
+            com.warped.data.local.musicgen.MusicQuality.FAST -> com.warped.data.local.musicgen.MusicQuality.BALANCED
+            com.warped.data.local.musicgen.MusicQuality.BALANCED -> com.warped.data.local.musicgen.MusicQuality.STUDIO
+            com.warped.data.local.musicgen.MusicQuality.STUDIO -> com.warped.data.local.musicgen.MusicQuality.FAST
+        }
+        setMusicQuality(next)
+    }
+
+    private val creativeHost = object : com.warped.ui.chat.imagegen.ChatImageGeneration.Host {
+        override val isGenerating get() = _input.value.isGenerating
+        override val exceptionHandler get() = coroutineExceptionHandler
+        override fun snackbar(message: String) {
+            _events.tryEmit(ChatEvent.Snackbar(message))
+        }
+        override fun onStarted(userMessage: ChatMessage) {
+            updateTranscript { it.copy(messages = it.messages + userMessage, error = null, isStreaming = true, streamingContent = "") }
+            updateInputTextExternal { it.copy(inputText = "", isGenerating = true, toolCallActive = null) }
+        }
+        override suspend fun ensureConversation(title: String) = this@ChatViewModel.ensureConversation(title)
+        override suspend fun saveMessage(conversationId: Long, message: ChatMessage) {
+            chatRepository.saveMessage(conversationId, message)
+        }
+        override fun onAnswer(answer: ChatMessage) {
+            updateTranscript { it.copy(messages = it.messages + answer, streamingContent = "", isStreaming = false) }
+        }
+        override fun onFailed(message: String) {
+            updateTranscript { it.copy(error = ChatError.Unknown(message), streamingContent = "", isStreaming = false) }
+        }
+        override fun onFinished() {
+            updateTranscript { it.copy(isStreaming = false, streamingContent = "") }
+            updateInput { it.copy(isGenerating = false) }
+            // Creative generation unloads the local LLM to free RAM; sync the
+            // connection badge so the next text turn smoothly remounts it.
+            refreshActiveBackend()
+        }
+        override fun replaceGenerationJob(job: Job) {
+            generationJob?.cancel()
+            generationJob = job
+        }
+    }
+
     /** In-chat image generation (state + flow live in [ChatImageGeneration]). */
     val images = com.warped.ui.chat.imagegen.ChatImageGeneration(
         engine = imageEngine,
         context = context,
-        host = object : com.warped.ui.chat.imagegen.ChatImageGeneration.Host {
-            override val isGenerating get() = _input.value.isGenerating
-            override val exceptionHandler get() = coroutineExceptionHandler
-            override fun snackbar(message: String) {
-                _events.tryEmit(ChatEvent.Snackbar(message))
-            }
-            override fun onStarted(userMessage: ChatMessage) {
-                updateTranscript { it.copy(messages = it.messages + userMessage, error = null, isStreaming = true, streamingContent = "") }
-                updateInputTextExternal { it.copy(inputText = "", isGenerating = true, toolCallActive = null) }
-            }
-            override suspend fun ensureConversation(title: String) = this@ChatViewModel.ensureConversation(title)
-            override suspend fun saveMessage(conversationId: Long, message: ChatMessage) {
-                chatRepository.saveMessage(conversationId, message)
-            }
-            override fun onAnswer(answer: ChatMessage) {
-                updateTranscript { it.copy(messages = it.messages + answer, streamingContent = "", isStreaming = false) }
-            }
-            override fun onFailed(message: String) {
-                updateTranscript { it.copy(error = ChatError.Unknown(message), streamingContent = "", isStreaming = false) }
-            }
-            override fun onFinished() {
-                updateTranscript { it.copy(isStreaming = false, streamingContent = "") }
-                updateInput { it.copy(isGenerating = false) }
-            }
-            override fun replaceGenerationJob(job: Job) {
-                generationJob?.cancel()
-                generationJob = job
-            }
-        },
+        host = creativeHost,
+    )
+
+    /** In-chat neural voice synthesis and music generation. */
+    val creativeAudio = com.warped.ui.chat.creative.ChatCreativeAudio(
+        voiceEngine = voiceGenEngine,
+        musicEngine = musicGenEngine,
+        context = context,
+        host = creativeHost,
     )
 
     private val _handsFree = MutableStateFlow(false)
-    /** Hands-free conversation: listen → send → read the answer aloud → listen. */
+    /** Hands-free live voice conversation: listen -> send -> read aloud -> listen. */
     val handsFree: StateFlow<Boolean> = _handsFree.asStateFlow()
     private var handsFreeRetries = 0
+
+    private val _liveVoicePaused = MutableStateFlow(false)
+    /** True when Live Voice is open but microphone listening is muted/paused. */
+    val liveVoicePaused: StateFlow<Boolean> = _liveVoicePaused.asStateFlow()
+
+    private val _liveVoiceRms = MutableStateFlow(0f)
+    /** Normalized 0..1 live microphone RMS amplitude for reactive voice orb & bars. */
+    val liveVoiceRms: StateFlow<Float> = _liveVoiceRms.asStateFlow()
+
+    private val _livePartialText = MutableStateFlow("")
+    /** Live partial speech hypothesis for captions inside Live Voice. */
+    val livePartialText: StateFlow<String> = _livePartialText.asStateFlow()
+
+    /** Active TTS playback speed (0.9x..1.5x). */
+    val liveSpeechRate: StateFlow<Float> =
+        speechReader?.speechRate ?: MutableStateFlow(1.0f)
 
     fun toggleHandsFree() {
         if (_handsFree.value) {
             _handsFree.value = false
+            _liveVoicePaused.value = false
+            _liveVoiceRms.value = 0f
+            _livePartialText.value = ""
             stopDictation()
             speechReader?.stop()
         } else {
+            // Ensure a model is bound before Live Voice starts so spoken turns
+            // never fail silently with ChatError.NoModelSelected.
+            val conn = _connection.value
+            if (conn.selectedLocalModelId == null && conn.selectedRemoteModelId == null) {
+                val firstLocal = conn.localModels.firstOrNull()
+                if (firstLocal != null) {
+                    activeModelSelection.selectLocalPending(firstLocal.filePath)
+                    updateConnection {
+                        it.copy(
+                            selectedLocalModelId = firstLocal.filePath,
+                            selectedRemoteModelId = null,
+                            selectedRemoteProvider = null,
+                            modelLoadError = null,
+                        )
+                    }
+                } else {
+                    val firstRemote = conn.endpoints.firstOrNull { !it.modelId.isNullOrBlank() }
+                    if (firstRemote != null) {
+                        launchModelSelection(firstRemote.modelId!!, firstRemote.apiType, firstRemote.id)
+                    }
+                }
+            }
+            updateTranscript { it.copy(error = null) }
+            updateConnection { it.copy(modelLoadError = null) }
+            updateInputTextExternal { it.copy(inputText = "") }
+            stopPlayback()
+            speechReader?.stop()
+            suppressNextHandsFreeAutoResume = false
+            suppressNextHandsFreeRead = false
             _handsFree.value = true
+            _liveVoicePaused.value = false
+            _liveVoiceRms.value = 0f
+            _livePartialText.value = ""
             handsFreeRetries = 0
             if (!_input.value.isGenerating) startDictation()
         }
+    }
+
+    @Volatile private var suppressNextHandsFreeAutoResume = false
+    @Volatile private var suppressNextHandsFreeRead = false
+
+    /** Pauses active Live Voice (and stops mic + TTS) when the Activity backgrounds. */
+    fun pauseLiveVoiceIfActive() {
+        if (_handsFree.value) {
+            _liveVoicePaused.value = true
+            _liveVoiceRms.value = 0f
+            _livePartialText.value = ""
+            suppressNextHandsFreeAutoResume = true
+            stopDictation()
+            speechReader?.stop()
+        } else {
+            stopDictation()
+            speechReader?.stop()
+        }
+    }
+
+    /** Ends active Live Voice completely (screen dispose, conversation switch, new chat). */
+    fun endLiveVoice() {
+        if (_handsFree.value) {
+            _handsFree.value = false
+            _liveVoicePaused.value = false
+            _liveVoiceRms.value = 0f
+            _livePartialText.value = ""
+            suppressNextHandsFreeAutoResume = true
+            suppressNextHandsFreeRead = true
+        }
+        stopDictation()
+        speechReader?.stop()
+    }
+
+    /** Mute/unmute the microphone inside Live Voice without ending the session. */
+    fun toggleLiveVoicePause() {
+        if (!_handsFree.value) return
+        val isIdle = !_liveVoicePaused.value &&
+            !_isListening.value &&
+            !_input.value.isGenerating &&
+            speakingMessageId.value == null
+        if (_liveVoicePaused.value || isIdle) {
+            _liveVoicePaused.value = false
+            handsFreeRetries = 0
+            if (!_input.value.isGenerating && speakingMessageId.value == null) {
+                startDictation()
+            }
+        } else {
+            _liveVoicePaused.value = true
+            _liveVoiceRms.value = 0f
+            _livePartialText.value = ""
+            stopDictation()
+        }
+    }
+
+    /**
+     * Barge-in / interrupt (ChatGPT Voice & Gemini Live signature gesture):
+     * stops active AI speech or generation immediately and listens to the user.
+     */
+    fun interruptLiveVoice() {
+        if (!_handsFree.value) return
+        if (speakingMessageId.value != null) {
+            suppressNextHandsFreeAutoResume = true
+            speechReader?.stop()
+        }
+        if (_input.value.isGenerating) {
+            suppressNextHandsFreeRead = true
+            stopGeneration()
+        }
+        _liveVoicePaused.value = false
+        _livePartialText.value = ""
+        handsFreeRetries = 0
+        if (!_isListening.value) startDictation()
+    }
+
+    /** Commits any spoken partial immediately when the user taps the orb while listening. */
+    fun commitLiveUtteranceNow() {
+        if (!_handsFree.value || _input.value.isGenerating) return
+        val pending = _input.value.inputText.trim().ifBlank { _livePartialText.value.trim() }
+        if (pending.isNotBlank()) {
+            stopDictation()
+            _livePartialText.value = ""
+            _liveVoiceRms.value = 0f
+            sendMessage(pending)
+            if (!_input.value.isGenerating && this.images.view.value == null) {
+                _liveVoicePaused.value = true
+            }
+        }
+    }
+
+    /** Cycles TTS voice speed: 0.9x -> 1.0x -> 1.15x -> 1.3x -> 1.5x -> 0.9x. */
+    fun cycleLiveSpeechRate() {
+        val current = liveSpeechRate.value
+        val next = when {
+            current < 0.95f -> 1.0f
+            current < 1.10f -> 1.15f
+            current < 1.25f -> 1.3f
+            current < 1.40f -> 1.5f
+            else -> 0.9f
+        }
+        speechReader?.setSpeechRate(next)
     }
 
     /** Id of the message being read aloud, or null. */
@@ -2317,6 +2753,7 @@ class ChatViewModel @Inject constructor(
         if (!_isListening.value) return
         val trimmed = hypothesis.trim()
         if (trimmed.isEmpty()) return
+        _livePartialText.value = trimmed
         updateInputTextExternal { state ->
             val current = state.inputText
             val anchor = partialAnchor
@@ -2354,12 +2791,30 @@ class ChatViewModel @Inject constructor(
     internal fun onDictationFinal(text: String) {
         if (!_isListening.value) return
         _isListening.value = false
+        _liveVoiceRms.value = 0f
+        _livePartialText.value = ""
         val trimmed = text.trim()
         val anchor = partialAnchor
         val standing = lastPartial
         lastPartial = ""
         partialAnchor = null
-        if (trimmed.isEmpty()) return
+        if (trimmed.isEmpty()) {
+            // In Live Voice, an empty final (silence) must re-arm listening
+            // instead of leaving the session stuck in IDLE.
+            if (_handsFree.value && !_liveVoicePaused.value && !_input.value.isGenerating) {
+                handsFreeRetries++
+                if (handsFreeRetries > HANDS_FREE_MAX_RETRIES) {
+                    _liveVoicePaused.value = true
+                } else {
+                    viewModelScope.launch(coroutineExceptionHandler) {
+                        kotlinx.coroutines.delay(300)
+                        if (_handsFree.value && !_liveVoicePaused.value && !_input.value.isGenerating) startDictation()
+                    }
+                }
+            }
+            return
+        }
+        handsFreeRetries = 0
         updateInputTextExternal { state ->
             val current = state.inputText
             if (anchor != null && standing.isNotEmpty() &&
@@ -2380,7 +2835,14 @@ class ChatViewModel @Inject constructor(
         // Hands-free: the finished utterance is sent right away.
         if (_handsFree.value && !_input.value.isGenerating) {
             val toSend = _input.value.inputText
-            if (toSend.isNotBlank()) sendMessage(toSend)
+            if (toSend.isNotBlank()) {
+                sendMessage(toSend)
+                // If sendMessage rejected synchronously (e.g. no model selected),
+                // pause cleanly so the error card shows and the user can retry.
+                if (!_input.value.isGenerating && this.images.view.value == null) {
+                    _liveVoicePaused.value = true
+                }
+            }
         }
     }
 
@@ -2392,21 +2854,32 @@ class ChatViewModel @Inject constructor(
      * arrived. No event emission, no error copy.
      */
     internal fun onDictationError(error: Int) {
+        val isTransient = error == android.speech.SpeechRecognizer.ERROR_NO_MATCH ||
+            error == android.speech.SpeechRecognizer.ERROR_SPEECH_TIMEOUT ||
+            error == android.speech.SpeechRecognizer.ERROR_RECOGNIZER_BUSY
         if (_handsFree.value && _isListening.value) {
-            // Silence/no-match in hands-free mode: keep the conversation going
-            // a few times, then give up so the mic is never stuck open.
-            handsFreeRetries++
-            if (handsFreeRetries > HANDS_FREE_MAX_RETRIES) _handsFree.value = false
+            if (!isTransient) {
+                _liveVoicePaused.value = true
+            } else {
+                handsFreeRetries++
+                if (handsFreeRetries > HANDS_FREE_MAX_RETRIES) {
+                    _liveVoicePaused.value = true
+                }
+            }
         }
         if (!_isListening.value) return
         Timber.w("Voice: recognition error $error, keeping partial draft")
         lastPartial = ""
         partialAnchor = null
         _isListening.value = false
-        if (_handsFree.value && !_input.value.isGenerating) {
+        _liveVoiceRms.value = 0f
+        _livePartialText.value = ""
+        if (_handsFree.value && !_liveVoicePaused.value && !_input.value.isGenerating) {
             viewModelScope.launch(coroutineExceptionHandler) {
                 kotlinx.coroutines.delay(300) // let the recognizer release
-                if (_handsFree.value) startDictation()
+                if (_handsFree.value && !_liveVoicePaused.value && !_input.value.isGenerating && !_isListening.value) {
+                    startDictation()
+                }
             }
         }
     }
@@ -2441,6 +2914,7 @@ class ChatViewModel @Inject constructor(
             // event emission, no error copy — the draft keeps whatever
             // partial text arrived.
             onError = { onDictationError(it) },
+            onRmsChanged = { _liveVoiceRms.value = it },
         ).also { dictationManager = it }
     }
 
@@ -2462,19 +2936,22 @@ class ChatViewModel @Inject constructor(
         // Phase 69 Plan 02 (VMSG-07): the transcript STT session stops
         // FIRST — dictation and transcript STT never overlap (strictly
         // sequential, ERROR_RECOGNIZER_BUSY avoidance).
+        stopPlayback()
+        if (speakingMessageId.value != null) {
+            suppressNextHandsFreeAutoResume = true
+            speechReader?.stop()
+        }
         stopTranscriptSession()
         if (voiceStarting && !_isVoiceRecording.value) {
-            // CR-01: dictation tapped during recorder spin-up — mirror the
-            // WR-05 pending-stop discipline so the in-flight IO block never
-            // starts the transcript STT session under live dictation. The
-            // pending-stop path freezes a null holder and returns before
-            // STT start, so dictation runs on a recognizer-free state in
-            // both interleavings.
             pendingVoiceStop = PendingVoiceStop.KEEP
         } else if (_isVoiceRecording.value) stopVoiceRecording()
         lastPartial = ""
         partialAnchor = null
-        _isListening.value = getDictationManager().start()
+        val started = getDictationManager().start()
+        _isListening.value = started
+        if (!started && _handsFree.value) {
+            _liveVoicePaused.value = true
+        }
     }
 
     /**
@@ -2870,6 +3347,14 @@ class ChatViewModel @Inject constructor(
             historyPollJob?.cancel()
             historyPollJob = null
         }
+        fresh.onPaused = {
+            _isDraftPlaying.value = false
+            _isHistoryPlaying.value = false
+            draftPollJob?.cancel()
+            draftPollJob = null
+            historyPollJob?.cancel()
+            historyPollJob = null
+        }
         return fresh
     }
 
@@ -2924,12 +3409,9 @@ class ChatViewModel @Inject constructor(
                             Timber.w(e, "VoiceMsg: pending-stop failed")
                             null
                         }
-                        // Phase 68: spin-up stops validate through the same
-                        // sub-1 s choke point as every other stop path.
-                        // Phase 69 Plan 02 (VMSG-07): no STT ran in the
-                        // spin-up window (the buffer was reset at entry),
-                        // so freezing yields a null holder — honest.
-                        freezeTranscriptHolder()
+                        withContext(Dispatchers.Main.immediate) {
+                            freezeTranscriptHolder()
+                        }
                         keepClipAfterDurationCheck(kept, announceCap = false)
                     } else {
                         try {
@@ -2937,9 +3419,9 @@ class ChatViewModel @Inject constructor(
                         } catch (e: Exception) {
                             Timber.w(e, "VoiceMsg: pending-cancel failed")
                         }
-                        // Phase 69 Plan 02 (VMSG-07): spin-up cancel drops
-                        // transcript state like the cancel path below.
-                        clearTranscriptState()
+                        withContext(Dispatchers.Main.immediate) {
+                            clearTranscriptState()
+                        }
                         voiceClipFile = null
                         _hasVoiceClip.value = false
                     }
@@ -2947,41 +3429,49 @@ class ChatViewModel @Inject constructor(
                     _voiceAmplitude.value = 0
                     return@launch
                 }
-                // Reset the card BEFORE publishing "recording": a stop racing
-                // right after the flip keeps a clip, and a late reset here
-                // used to wipe it (lost draft; VoiceDraftGuardTest flake).
                 _voiceElapsedSec.value = 0
                 _voiceAmplitude.value = 0
                 _hasVoiceClip.value = false
-                _isVoiceRecording.value = true
-                // Phase 69 Plan 02 (VMSG-07): parallel transcript STT starts
-                // only once the recorder accepted the session (strictly
-                // after stopDictation above). Best-effort: start failure
-                // degrades to unavailable — recording continues and
-                // voice-send is never blocked by STT.
-                // WR-02: fresh listener identity per session — the previous
-                // manager is torn down so its trailing callbacks can never
-                // reach the new buffer; the new instance captures the
-                // bumped generation (the override seam keeps its own
-                // instance in tests).
                 transcriptSession.incrementAndGet()
-                if (transcriptManagerOverride == null) {
-                    try {
-                        transcriptManager?.destroy()
-                    } catch (e: Exception) {
-                        Timber.w(e, "VoiceMsg: transcript teardown failed")
-                    }
-                    transcriptManager = null
-                }
                 transcriptFinalized = ""
                 _voiceTranscriptLive.value = ""
                 transcriptUnavailable = false
-                try {
-                    if (!getTranscriptManager().start()) transcriptUnavailable = true
-                } catch (e: Exception) {
-                    Timber.w(e, "VoiceMsg: transcript STT start failed")
-                    transcriptUnavailable = true
+                withContext(Dispatchers.Main.immediate) {
+                    if (transcriptManagerOverride == null) {
+                        try {
+                            transcriptManager?.destroy()
+                        } catch (e: Exception) {
+                            Timber.w(e, "VoiceMsg: transcript teardown failed")
+                        }
+                        transcriptManager = null
+                    }
+                    try {
+                        if (!getTranscriptManager().start()) transcriptUnavailable = true
+                    } catch (e: Exception) {
+                        Timber.w(e, "VoiceMsg: transcript STT start failed")
+                        transcriptUnavailable = true
+                    }
                 }
+                // Re-check pendingVoiceStop in case Stop/Cancel landed during STT spin-up.
+                val latePending = pendingVoiceStop
+                if (latePending != null) {
+                    pendingVoiceStop = null
+                    withContext(Dispatchers.Main.immediate) {
+                        if (latePending == PendingVoiceStop.KEEP) freezeTranscriptHolder() else clearTranscriptState()
+                    }
+                    if (latePending == PendingVoiceStop.KEEP) {
+                        val kept = runCatching { peekVoiceRecorder()?.stop() }.getOrNull()
+                        keepClipAfterDurationCheck(kept, announceCap = false)
+                    } else {
+                        runCatching { peekVoiceRecorder()?.cancel() }
+                        voiceClipFile = null
+                        _hasVoiceClip.value = false
+                    }
+                    _isVoiceRecording.value = false
+                    _voiceAmplitude.value = 0
+                    return@launch
+                }
+                _isVoiceRecording.value = true
                 // (Session invalidation already happened synchronously
                 // at startVoiceRecording entry — see above.)
                 voiceSessionJob?.cancel()
@@ -3237,7 +3727,9 @@ class ChatViewModel @Inject constructor(
             if (result.truncated) {
                 _events.tryEmit(ChatEvent.Snackbar(context.getString(R.string.voice_msg_first_30s)))
             }
-            sendMessage(caption, audioBytes = result.bytes)
+            withContext(Dispatchers.Main.immediate) {
+                sendMessage(caption, audioBytes = result.bytes)
+            }
         }
     }
 
@@ -3537,6 +4029,31 @@ class ChatViewModel @Inject constructor(
         // contexts). Local->local stays in the SAME conversation — no
         // dialog: history is model-agnostic text and the engine remounts
         // lazily on the next send (switchToLiteRT unloads atomically).
+        // Check memory for local models BEFORE mutating conversationModelId,
+        // accounting for any currently loaded model's reclaimable RAM.
+        if (providerType == ProviderType.LITE_RT_LM) {
+            val model = _connection.value.localModels.firstOrNull { it.filePath == modelId }
+            val loadedPath = runCatching { engineManager.getActiveEngine()?.modelPath }.getOrNull()
+            val reclaimable = if (loadedPath != null && loadedPath != modelId) {
+                _connection.value.localModels.firstOrNull { it.filePath == loadedPath }?.sizeBytes ?: 0L
+            } else {
+                0L
+            }
+            val warn = if (model != null) {
+                if (reclaimable > 0L) {
+                    runCatching { memoryChecker.shouldWarn(model.sizeBytes, reclaimable) }
+                        .getOrElse { memoryChecker.shouldWarn(model.sizeBytes) }
+                } else {
+                    memoryChecker.shouldWarn(model.sizeBytes)
+                }
+            } else {
+                false
+            }
+            if (model != null && warn) {
+                updateConnection { it.copy(memoryWarningModel = model) }
+                return
+            }
+        }
         val conversationModelId = state.conversationModelId
         if (conversationModelId != null && state.messages.isNotEmpty() &&
             (modelId != conversationModelId || providerType != state.conversationProviderType)) {
@@ -3546,20 +4063,8 @@ class ChatViewModel @Inject constructor(
                 updateConnection { it.copy(pendingModelSwitch = ModelSwitchRequest(modelId, providerType, endpointId)) }
                 return
             }
-            // Same-conversation switch: keep history, retarget the
-            // conversation so later comparisons (and the next send) use
-            // the new model.
             updateConnection {
                 it.copy(conversationModelId = modelId, conversationProviderType = providerType)
-            }
-        }
-
-        // Check memory for local models
-        if (providerType == ProviderType.LITE_RT_LM) {
-            val model = _connection.value.localModels.firstOrNull { it.filePath == modelId }
-            if (model != null && memoryChecker.shouldWarn(model.sizeBytes)) {
-                updateConnection { it.copy(memoryWarningModel = model) }
-                return
             }
         }
         // The new selection fits (or isn't a local model): drop any stale
@@ -3832,6 +4337,37 @@ class ChatViewModel @Inject constructor(
     }
 
     /**
+     * Strict capability gate for **"only tool-capable models call tools"**.
+     * Local models delegate to [com.warped.data.agentic.ToolCapabilityResolver.localModelSupportsTools]
+     * (allowlist-verified or native GGUF Jinja `supportsToolCalls`); remote models delegate to
+     * [com.warped.data.agentic.ToolCapabilityResolver.remoteProviderSupportsTools].
+     */
+    internal fun supportsToolsFor(
+        localId: String?,
+        remoteProvider: ProviderType?,
+        remoteId: String?,
+    ): Boolean {
+        if (localId != null) {
+            val llamaCaps = if (localId.endsWith(".gguf", ignoreCase = true) &&
+                runCatching { engineManager.getActiveEngine()?.modelPath == localId }.getOrDefault(false)
+            ) {
+                runCatching { engineManager.getLlamaCppEngine()?.getCapabilities() }.getOrNull()
+            } else {
+                null
+            }
+            return com.warped.data.agentic.ToolCapabilityResolver.localModelSupportsTools(
+                modelPath = localId,
+                allowlist = modelAllowlistRepository,
+                llamaCapabilities = llamaCaps,
+            )
+        }
+        if (remoteId != null && remoteProvider != null) {
+            return com.warped.data.agentic.ToolCapabilityResolver.remoteProviderSupportsTools(remoteProvider)
+        }
+        return false
+    }
+
+    /**
      * 41-02: Flip the "Thinking" toggle and persist via DataStore. The actual UI
      * state value is updated by the AdvancedPreferences collector in init().
      */
@@ -3860,6 +4396,66 @@ class ChatViewModel @Inject constructor(
             activeModelSelection.disconnectLocal()
             activeModelSelection.clearRemote()
             suppressAutoSelect = true
+        }
+    }
+
+    /**
+     * Zero-friction model selection for fresh chats: if nothing is currently
+     * selected or loading, automatically select the first installed local
+     * model (or first configured remote endpoint) so the user can start typing
+     * immediately without being blocked by the model-picker sheet.
+     */
+    fun ensureDefaultModelSelected() {
+        val conn = _connection.value
+        if (conn.selectedLocalModelId != null || conn.selectedRemoteModelId != null || conn.isLoadingModel) {
+            return
+        }
+        // Prefer an already-loaded local model, otherwise the first local model
+        // that fits current available RAM so auto-selection never interrupts a
+        // fresh chat with an unprompted Memory Warning dialog.
+        val activePath = engineManager.getActiveEngine()?.modelPath
+        val fittingLocal = conn.localModels.firstOrNull { it.filePath == activePath }
+            ?: conn.localModels.firstOrNull { !memoryChecker.shouldWarn(it.sizeBytes) }
+        if (fittingLocal != null) {
+            launchModelSelection(fittingLocal.filePath, ProviderType.LITE_RT_LM, null)
+            return
+        }
+        val firstRemote = conn.endpoints.firstOrNull { !it.modelId.isNullOrBlank() }
+        if (firstRemote != null) {
+            launchModelSelection(firstRemote.modelId!!, firstRemote.apiType, firstRemote.id)
+        }
+    }
+
+    /** Exports the active conversation transcript as clean Markdown for sharing or copying. */
+    fun exportConversationMarkdown(): String {
+        val msgs = _transcript.value.messages
+        if (msgs.isEmpty()) return ""
+        val sb = StringBuilder()
+        sb.append("# Warped Chat\n\n")
+        for (msg in msgs) {
+            if (msg.role == Role.TOOL) continue
+            val speaker = when (msg.role) {
+                Role.USER -> "**You**"
+                Role.ASSISTANT -> "**Warped**"
+                else -> "**${msg.role.name}**"
+            }
+            sb.append(speaker).append("\n\n")
+            if (msg.content.isNotBlank()) {
+                sb.append(msg.content.trim()).append("\n\n")
+            }
+            sb.append("---\n\n")
+        }
+        return sb.toString().trim()
+    }
+
+    /** Deletes the current persisted conversation and resets to a clean chat keeping the selected model. */
+    fun deleteCurrentConversation() {
+        val id = _transcript.value.conversationId
+        newConversation(preserveSelection = true)
+        if (id != null && id > 0) {
+            viewModelScope.launch(coroutineExceptionHandler) {
+                chatRepository.deleteConversation(id)
+            }
         }
     }
 
@@ -3917,10 +4513,12 @@ class ChatViewModel @Inject constructor(
     private fun deleteVoiceClipFile(audioPath: String?) {
         if (audioPath.isNullOrBlank()) return
         try {
-            val voiceDir = java.io.File(context.filesDir, "voice").canonicalPath
+            val allowedDirs = listOf("voice", "voicegen/out", "musicgen/out").map {
+                java.io.File(context.filesDir, it).canonicalPath + "/"
+            }
             val target = java.io.File(audioPath).canonicalFile
-            if (!target.path.startsWith("$voiceDir/")) {
-                Timber.w("VoiceMsg: refusing clip delete outside voice dir: %s", audioPath)
+            if (allowedDirs.none { target.path.startsWith(it) }) {
+                Timber.w("VoiceMsg: refusing clip delete outside audio dirs: %s", audioPath)
                 return
             }
             if (target.exists() && !target.delete()) {
@@ -3995,7 +4593,18 @@ class ChatViewModel @Inject constructor(
             engineManager.getActiveEngine()?.backend
         } else null
         val isLoaded = isLocal && engineManager.getActiveEngine() != null
-        updateConnection { it.copy(activeBackend = backend, isLocalModelLoaded = isLocal && isLoaded) }
+        val toolsCapable = supportsToolsFor(
+            localId = connection.selectedLocalModelId,
+            remoteProvider = connection.selectedRemoteProvider,
+            remoteId = connection.selectedRemoteModelId,
+        )
+        updateConnection {
+            it.copy(
+                activeBackend = backend,
+                isLocalModelLoaded = isLocal && isLoaded,
+                activeModelSupportsTools = toolsCapable,
+            )
+        }
     }
 
     fun unloadLocalModels() {
@@ -4105,12 +4714,36 @@ class ChatViewModel @Inject constructor(
             // selection (wrong-engine sends, phantom loading, locked input
             // on a chat the user already left).
             if (activeModelSelection.localSelection.value.modelId != filePath) {
-                Timber.d("ChatVM: stale mount for $filePath ignored (selection moved on)")
+                Timber.d("ChatVM: stale mount for $filePath ignored (selection moved on) — unloading")
+                engineManager.unloadCurrent()
                 return
             }
             activeModelSelection.connectLocal(filePath, ProviderType.LITE_RT_LM)
             everLoadedPaths.add(filePath)
             refreshActiveBackend()
+            // Pre-warm the native conversation & prefill its system preface in
+            // the background while the user types so first-token latency drops.
+            val warmHelper = runCatching {
+                providerRouter.resolveLocalHelper(ProviderType.LITE_RT_LM, filePath)
+            }.getOrNull() as? com.warped.data.local.inference.LiteRtLlmHelper
+            if (warmHelper != null && _transcript.value.messages.isEmpty()) {
+                val warmParams = _connection.value.generationParameters
+                val warmSystem = _systemPrompt.value
+                val warmWebOverride = _connection.value.webOverride
+                val warmThinking = _input.value.enableThinking && _input.value.supportsThinking
+                val warmHistoryKey = _transcript.value.conversationId?.let {
+                    "$it:${historyEpoch.get()}:${warmSystem?.hashCode() ?: 0}"
+                }
+                viewModelScope.launch(Dispatchers.Default) {
+                    warmHelper.warmUpConversation(
+                        parameters = warmParams,
+                        systemPrompt = warmSystem,
+                        webOverride = warmWebOverride,
+                        thinking = warmThinking,
+                        historyKey = warmHistoryKey,
+                    )
+                }
+            }
         } catch (e: Exception) {
             // Same staleness rule on failure: never clear another turn's
             // loading flag nor banner a chat the user already left.
@@ -4366,13 +4999,15 @@ class ChatViewModel @Inject constructor(
                 val models = localModelRepository.observeModels().first()
                 val model = models.firstOrNull { it.filePath == modelId } ?: return@launch
                 val memInfo = memoryChecker.getMemoryInfo()
+                val fileName = model.filePath.substringAfterLast('/')
+                val verifiedThinking = modelAllowlistRepository.findByModelFile(fileName)
+                    ?.capabilities?.supportsThinking
+                    ?: modelAllowlistRepository.supportsThinking(model.name)
                 val result = SmartPresetCalculator.calculate(
                     memInfo,
                     model.sizeBytes,
                     modelName = model.name,
-                    // Verified-only thinking flag: selects the thinking row
-                    // of the vendor family table (e.g. Qwen3 0.6 vs 0.7).
-                    thinking = modelAllowlistRepository.supportsThinking(model.name),
+                    thinking = verifiedThinking,
                 )
                 parameterStore.update(result.parameters)
                 Timber.d("ChatVM: auto-applied smart preset — tier=${result.tier} context=${result.parameters.contextSize} threads=${result.parameters.threads}")
@@ -4449,6 +5084,7 @@ class ChatViewModel @Inject constructor(
 
     /** Phase 70 (70-02): remove-X — single tap, no dialog (non-destructive, per-turn only). */
     fun clearDocument() {
+        attachSeq.incrementAndGet()
         _attachedDocument.value = null
     }
 
@@ -4470,7 +5106,7 @@ class ChatViewModel @Inject constructor(
                     if (nameIdx != -1) {
                         cursor.getString(nameIdx)?.takeIf { it.isNotBlank() }?.let { filename = it }
                     }
-                    if (sizeIdx != -1) sizeBytes = cursor.getLong(sizeIdx)
+                    if (sizeIdx != -1 && !cursor.isNull(sizeIdx)) sizeBytes = cursor.getLong(sizeIdx)
                 }
             }
             mime = context.contentResolver.getType(uri)
@@ -4527,7 +5163,9 @@ class ChatViewModel @Inject constructor(
         }
     }
 
-    private val supportedImageTypes = setOf("image/png", "image/jpeg", "image/jpg")
+    private val supportedImageTypes = setOf(
+        "image/png", "image/jpeg", "image/jpg", "image/webp", "image/heic", "image/heif",
+    )
 
     private fun uriToBase64(uri: Uri): String? {
         return try {
@@ -4552,29 +5190,23 @@ class ChatViewModel @Inject constructor(
 
     override fun onCleared() {
         super.onCleared()
-        speechReader?.shutdown()
+        // SpeechReader is @Singleton shared across destinations — stop playback
+        // without shutting down the process-wide TTS engine.
+        speechReader?.stop()
         dictationManager?.destroy()
         dictationManager = null
-        // Phase 69 Plan 02 (VMSG-07): destroy the transcript STT manager
-        // next to the dictation manager — no recognizer leaks past the
-        // screen (same discipline as Phase 65).
         transcriptManager?.destroy()
         transcriptManager = null
-        // Phase 67 (VMSG-01): cancel the recording session jobs and
-        // destroy the recorder so nothing leaks past the screen.
         voiceSessionJob?.cancel()
         voiceSessionJob = null
         voiceRecorder?.destroy()
         voiceRecorder = null
-        // Phase 68 (VMSG-02): stop draft playback and destroy the player
-        // (mirrors the recorder teardown — nothing leaks past the screen).
         draftPollJob?.cancel()
         draftPollJob = null
         historyPollJob?.cancel()
         historyPollJob = null
         voicePlayer?.destroy()
         voicePlayer = null
-        unloadLocalModels()
     }
 }
 

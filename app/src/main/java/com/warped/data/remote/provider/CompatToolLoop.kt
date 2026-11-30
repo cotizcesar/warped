@@ -2,8 +2,11 @@ package com.warped.data.remote.provider
 
 import com.warped.data.agentic.LocalToolLoop
 import com.warped.data.agentic.PendingToolCall
+import com.warped.data.agentic.ToolAvailability
 import com.warped.data.agentic.ToolCallAccumulator
 import com.warped.data.agentic.ToolCapabilityMatrix
+import com.warped.data.agentic.ToolRegistry
+import com.warped.data.agentic.UnifiedToolExecutor
 import com.warped.data.agentic.parseToolArgs
 import com.warped.data.grounding.MultiUrlFetcher
 import com.warped.data.grounding.DuckDuckGoSearchRepository
@@ -66,6 +69,40 @@ import kotlin.coroutines.coroutineContext
  */
 internal object CompatToolLoop {
 
+    /** Single-turn plain POST without tools (reuses the same SSE/cancel/truncation handling). */
+    suspend fun FlowCollector<StreamToken>.postPlainTurn(
+        client: OkHttpClient,
+        json: Json,
+        postUrl: String,
+        modelId: String,
+        messages: List<OpenAiMessage>,
+        request: ChatRequest,
+        onCallCreated: (Call) -> Unit,
+        onCallCleared: () -> Unit,
+        includeLocalSamplingParams: Boolean = true,
+    ) {
+        val effectiveMessages = injectDocumentFallbackIfNeeded(messages, request.documentBlock)
+        val round = postRound(
+            client = client,
+            json = json,
+            postUrl = postUrl,
+            modelId = modelId,
+            messages = effectiveMessages,
+            tools = null,
+            request = request,
+            onCallCreated = onCallCreated,
+            onCallCleared = onCallCleared,
+            includeLocalSamplingParams = includeLocalSamplingParams,
+        )
+        if (round.aborted) return
+        if (round.error != null) {
+            emit(StreamToken.Error(round.error))
+            return
+        }
+        if (round.hadTokens) emit(StreamToken.Done())
+        else emit(StreamToken.Error("No content in response"))
+    }
+
     /**
      * Runs one full agentic turn: attach `tools[]`, loop POST rounds until
      * the model answers without tool calls (or the cap/retry rules stop
@@ -89,8 +126,25 @@ internal object CompatToolLoop {
         logTag: String,
         onCallCreated: (Call) -> Unit,
         onCallCleared: () -> Unit,
+        unifiedToolExecutor: UnifiedToolExecutor? = null,
+        webToolsEnabled: Boolean = true,
+        includeLocalSamplingParams: Boolean = true,
     ) {
-        var attachedTools: List<OpenAiTool>? = defaultRemoteTools()
+        val executor = unifiedToolExecutor ?: UnifiedToolExecutor(ddg, multiUrlFetcher, webPageFetcher)
+        val availability = ToolAvailability(
+            webToolsEnabled = webToolsEnabled,
+            hasAttachedDocument = !request.documentBlock.isNullOrBlank(),
+            libraryEnabled = false,
+            offlineToolsEnabled = true,
+            extendedOfflineToolsEnabled = unifiedToolExecutor != null,
+            androidActionsEnabled = unifiedToolExecutor != null,
+            imageGenAvailable = unifiedToolExecutor?.isImageGenInstalled() == true,
+            voiceGenAvailable = unifiedToolExecutor?.isVoiceGenInstalled() == true,
+            musicGenAvailable = unifiedToolExecutor?.isMusicGenInstalled() == true,
+            clipboardEnabled = unifiedToolExecutor?.isClipboardEnabled() == true,
+            mcpTools = unifiedToolExecutor?.getEnabledMcpTools().orEmpty(),
+        )
+        var attachedTools: List<OpenAiTool>? = ToolRegistry.openAiTools(availability)
         val roundMessages = baseMessages.toMutableList()
         var callsUsed = 0
         var capFed = false
@@ -101,7 +155,7 @@ internal object CompatToolLoop {
             coroutineContext.ensureActive()
             val round = postRound(
                 client, json, postUrl, modelId, roundMessages, attachedTools, request,
-                onCallCreated, onCallCleared,
+                onCallCreated, onCallCleared, includeLocalSamplingParams,
             )
             if (round.aborted) return
             if (round.error != null) {
@@ -109,28 +163,15 @@ internal object CompatToolLoop {
                 return
             }
             if (round.toolsRejected && attachedTools != null && !fallbackDone) {
-                // Transient tolerance (device evidence 2026-10-03: LM
-                // Studio 400s a tools round intermittently, then accepts
-                // the identical body): ONE identical armed retry while no
-                // tool call has executed yet (stateless + store=false, so
-                // side-effect free). A second rejection concludes
-                // incapability → the locked fallback below. Mid-loop
-                // rejections (callsUsed > 0) skip straight to fallback —
-                // those are echo-format issues, not transients.
                 if (callsUsed == 0 && !armedRetried) {
                     armedRetried = true
                     Timber.d("$logTag: tools round rejected once — one identical armed retry")
                     continue
                 }
-                // Locked: exactly one retry of the same turn with tools
-                // null and a clean plain-message replay (partial echoes
-                // dropped — strict servers reject unpaired role:tool),
-                // plus the visible notice through the error/notice token
-                // path. The turn otherwise completes normally.
                 fallbackDone = true
                 attachedTools = null
                 roundMessages.clear()
-                roundMessages.addAll(baseMessages)
+                roundMessages.addAll(injectDocumentFallbackIfNeeded(baseMessages, request.documentBlock))
                 emit(StreamToken.ToolsUnsupported)
                 continue
             }
@@ -179,15 +220,29 @@ internal object CompatToolLoop {
                             // surface their structured sources via
                             // ToolCompleted so the VM persists Fuentes rows
                             // on Done (same shape as local loop turns).
-                            val outcome = executeRemoteTool(
-                                canonical, argsMap, contextSize,
-                                ddg, multiUrlFetcher, webPageFetcher, logTag,
-                                request.documentBlock,
+                            val outcome = executor.execute(
+                                toolName = canonical,
+                                args = argsMap,
+                                ctx = UnifiedToolExecutor.ExecutionContext(
+                                    contextSize = contextSize,
+                                    documentBlock = request.documentBlock,
+                                    webToolsAllowed = webToolsEnabled,
+                                    libraryAllowed = false,
+                                    clipboardAllowed = availability.clipboardEnabled,
+                                    logTag = logTag,
+                                ),
                             )
-                            // Quick-task (tool-failure-note): failures ride
-                            // the transient errorReason note (never
-                            // persisted, model-fed text untouched).
-                            if (outcome.sources.isNotEmpty() || outcome.failed) {
+                            val record = com.warped.domain.model.ToolCallRecord(
+                                toolName = canonical,
+                                displayTitle = display,
+                                argumentsSummary = LocalToolLoop.formatArgsSummary(argsMap),
+                                resultSummary = summarizeForTranscript(outcome.text),
+                                failed = outcome.failed,
+                                generatedImageDataUrl = outcome.generatedImageDataUrl,
+                                generatedAudioPath = outcome.generatedAudioPath,
+                                generatedAudioDurationMs = outcome.generatedAudioDurationMs,
+                            )
+                            if (outcome.sources.isNotEmpty() || outcome.failed || outcome.generatedImageDataUrl != null || outcome.generatedAudioPath != null || unifiedToolExecutor != null) {
                                 emit(
                                     StreamToken.ToolCompleted(
                                         call.id,
@@ -199,6 +254,7 @@ internal object CompatToolLoop {
                                         },
                                         sources = outcome.sources,
                                         images = outcome.images,
+                                        record = record,
                                     ),
                                 )
                             }
@@ -235,106 +291,9 @@ internal object CompatToolLoop {
         }
     }
 
-    /**
-     * Single tool-call executor — the 57-01 OpenAI executor verbatim.
-     * Total — never throws: arg validation short-circuits pre-socket,
-     * unknown names return the error string without executing, offline
-     * opens no socket, and every failure degrades to a concise English
-     * string the model continues from. CancellationException rethrows so
-     * Stop bounds residual latency.
-     *
-     * Secret isolation: executors are the Phase 55/52 singletons ONLY —
-     * the endpoint client (and its Authorization key) is never in scope
-     * here (proven by `RemoteSecretIsolationTest` with distinct fake keys).
-     */
-    private suspend fun executeRemoteTool(
-        toolName: String,
-        args: Map<String, Any?>,
-        contextSize: Int,
-        ddg: DuckDuckGoSearchRepository,
-        multiUrlFetcher: MultiUrlFetcher,
-        webPageFetcher: WebPageFetcher,
-        logTag: String,
-        documentBlock: String?,
-    ): LocalToolLoop.ToolCallOutcome {
-        // Unknown names fail closed here — the body below never runs them.
-        LocalToolLoop.validateArgs(toolName, args)?.let { return LocalToolLoop.ToolCallOutcome(it) }
-        val online = try {
-            webPageFetcher.hasValidatedInternet()
-        } catch (_: Exception) {
-            false
-        }
-        return withContext(Dispatchers.IO) {
-            when (LocalToolLoop.mapToolCallName(toolName)) {
-                LocalToolLoop.TOOL_WEB_SEARCH -> {
-                    if (!online) return@withContext LocalToolLoop.ToolCallOutcome(LocalToolLoop.OFFLINE_STRING)
-                    val query = (args["query"] as? String).orEmpty()
-                    try {
-                        // Explicit args (no Kotlin defaults): keeps the call
-                        // on the instance method so MockK can stub it.
-                        // Quick-task (loop-images): includeImages=true ALWAYS
-                        // — the DDG leg fuses an empty images list (no
-                        // image API), text grounding preserved.
-                        val outcome = ddg.search(
-                            query = query,
-                            maxResults = DuckDuckGoSearchRepository.DEFAULT_MAX_RESULTS,
-                            contextSize = contextSize,
-                            includeImages = true,
-                        )
-                        LocalToolLoop.ToolCallOutcome(
-                            text = LocalToolLoop.mapSearchOutcome(outcome),
-                            sources = LocalToolLoop.searchSources(outcome),
-                            images = LocalToolLoop.searchImages(outcome),
-                        )
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        Timber.w(e, "$logTag: web_search failed")
-                        LocalToolLoop.ToolCallOutcome(LocalToolLoop.toolFailureMessage(e.message.orEmpty()), failed = true)
-                    }
-                }
-                LocalToolLoop.TOOL_WEB_FETCH -> {
-                    if (!online) return@withContext LocalToolLoop.ToolCallOutcome(LocalToolLoop.OFFLINE_STRING)
-                    val url = ((args["url"] as? String).orEmpty()).trim()
-                    try {
-                        val result = multiUrlFetcher.fetchAll(
-                            urls = listOf(url),
-                            contextSize = contextSize,
-                            onProgress = null,
-                        )
-                        LocalToolLoop.ToolCallOutcome(
-                            text = LocalToolLoop.mapFetchResult(result),
-                            sources = LocalToolLoop.fetchSources(result),
-                        )
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        Timber.w(e, "$logTag: web_fetch failed")
-                        LocalToolLoop.ToolCallOutcome(LocalToolLoop.toolFailureMessage(e.message.orEmpty()), failed = true)
-                    }
-                }
-                LocalToolLoop.TOOL_READ_TEXT -> {
-                    // No internet gate: the block is already in hand (fused
-                    // into the turn by the VM) — a local file read needs no
-                    // socket. Unbound attachment degrades, never throws;
-                    // sources stay empty (the VM owns the document Fuentes
-                    // row directly, so no double-emit through ToolCompleted).
-                    val block = documentBlock
-                    if (block.isNullOrBlank()) {
-                        return@withContext LocalToolLoop.ToolCallOutcome(
-                            LocalToolLoop.DOCUMENT_READ_FAILED_STRING,
-                        )
-                    }
-                    LocalToolLoop.ToolCallOutcome(LocalToolLoop.mapDocumentResult(block))
-                }
-                else -> LocalToolLoop.ToolCallOutcome(LocalToolLoop.unknownToolMessage(toolName))
-            }
-        }
-    }
-
     /** ≤200-char single-line transcript summary. */
     private fun summarizeForTranscript(result: String): String =
-        result.trim().replace(SUMMARY_WHITESPACE, " ").take(TRANSCRIPT_SUMMARY_MAX_CHARS)
+        UnifiedToolExecutor.summarizeForTranscript(result)
 
     /**
      * One POST round. Emits text / reasoning deltas as they arrive;
@@ -347,6 +306,22 @@ internal object CompatToolLoop {
      * first, `IOException("Canceled")` from `Call.cancel()` silent, any
      * other failure a fatal error string.
      */
+    /** When tools are unavailable/rejected, fuse any attached document block into the last user message. */
+    private fun injectDocumentFallbackIfNeeded(
+        messages: List<OpenAiMessage>,
+        documentBlock: String?,
+    ): List<OpenAiMessage> {
+        if (documentBlock.isNullOrBlank()) return messages
+        val lastUserIdx = messages.indexOfLast { it.role == "user" }
+        if (lastUserIdx < 0) return messages
+        val target = messages[lastUserIdx]
+        val existing = target.content.orEmpty()
+        if (existing.contains(documentBlock)) return messages
+        return messages.toMutableList().also {
+            it[lastUserIdx] = target.copy(content = "$documentBlock\n\n$existing".trim())
+        }
+    }
+
     private suspend fun FlowCollector<StreamToken>.postRound(
         client: OkHttpClient,
         json: Json,
@@ -357,21 +332,18 @@ internal object CompatToolLoop {
         request: ChatRequest,
         onCallCreated: (Call) -> Unit,
         onCallCleared: () -> Unit,
+        includeLocalSamplingParams: Boolean = true,
     ): CompatRoundResult {
         coroutineContext.ensureActive()
-        // Docs-supported sampling params ride every round (top_k,
-        // repeat_penalty and seed were silently dropped here while the
-        // native path sent them — inconsistent sampling across paths).
-        // Seed -1 (random) encodes as absent; maxTokens<=0 is omitted
-        // rather than risking a server 400.
+        // Omit non-standard top_k / repeat_penalty for official OpenAI API (avoids HTTP 400).
         val body = OpenAiChatRequest(
             model = modelId,
             messages = messages,
             stream = true,
             temperature = request.parameters.temperature,
             topP = request.parameters.topP,
-            topK = request.parameters.topK,
-            repeatPenalty = request.parameters.repeatPenalty,
+            topK = if (includeLocalSamplingParams) request.parameters.topK else null,
+            repeatPenalty = if (includeLocalSamplingParams) request.parameters.repeatPenalty else null,
             maxTokens = request.parameters.maxTokens.takeIf { it > 0 },
             seed = request.parameters.seed.takeIf { it != -1 },
             tools = tools,
@@ -502,7 +474,15 @@ internal object CompatToolLoop {
                                 line.isEmpty() -> { /* frame separator */ }
                             }
                         }
+                        if (reasoningOpen) {
+                            emit(StreamToken.Delta("</think>"))
+                            reasoningOpen = false
+                        }
                     } catch (e: IOException) {
+                        if (call.isCanceled() || e.message?.contains("Canceled", ignoreCase = true) == true) {
+                            Timber.d(e, "CompatLoop: SSE stream canceled")
+                            return CompatRoundResult(aborted = true)
+                        }
                         streamTruncated = true
                         Timber.e(e, "CompatLoop: SSE stream read failed")
                     }

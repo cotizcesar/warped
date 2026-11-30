@@ -16,7 +16,7 @@ import javax.inject.Singleton
 import kotlin.concurrent.withLock
 
 /** Identifies which local inference engine type. */
-enum class EngineType { LITE_RT_LM }
+enum class EngineType { LITE_RT_LM, LLAMA_CPP }
 
 /** Which backend slot a native constraint error (or init resolution) names. */
 enum class BackendSlot { MAIN, VISION, AUDIO }
@@ -35,6 +35,7 @@ class EngineManager @Inject constructor(
     @param:ApplicationContext private val context: Context,
     private val cacheManager: LiteRtLmCacheManager,
     private val allowlist: ModelAllowlistRepository,
+    private val llamaCppEngine: LlamaCppEngine? = null,
 ) {
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -80,14 +81,33 @@ class EngineManager @Inject constructor(
     }
 
     /**
-     * Tiny models (< [TINY_MODEL_CPU_BYTES]) always run on CPU. Device
-     * evidence (Pixel 8, 2026-11-27): Gemma 3 270M on the GPU delegate emits
-     * only `<unusedNN>` garbage and takes ~15 s to init; on CPU it inits in
-     * 0.3 s and answers correctly. GPU buys nothing at this size. A model
-     * that strictly requires GPU still gets it via the constraint retry.
+     * Resolve the initial main backend for [sourceFile].
+     *
+     * Precedence:
+     * 1. Explicit allowlist `preferredBackend` ("cpu" / "gpu"), empirically
+     *    verified on-device for best speed + RAM footprint (e.g. Gemma 4
+     *    E2B/E4B run faster and use ~1 GB less RAM on XNNPACK CPU, avoiding
+     *    8 GB LMK OOMs; LFM2 700M and Ministral 3 3B benefit from GPU).
+     *    "gpu" still respects device probing (stays CPU on low-RAM / no-GPU).
+     * 2. Tiny models (< [TINY_MODEL_CPU_BYTES]) always run on CPU: GPU gives
+     *    no speedup and has produced `<unusedNN>` garbage on Gemma 3 270M.
+     * 3. Default to [BackendDetector.probeBackend].
      */
-    private fun backendFor(sourceFile: File): BackendType {
+    internal fun backendFor(sourceFile: File): BackendType {
         val probed = backendDetector.probeBackend()
+        val preferred = allowlist.findByModelFile(sourceFile.name)
+            ?.preferredBackend
+            ?.trim()
+            ?.lowercase(java.util.Locale.ROOT)
+        when (preferred) {
+            "cpu" -> {
+                Timber.d("EngineManager: allowlist preferredBackend=cpu for ${sourceFile.name}")
+                return BackendType.CPU
+            }
+            "gpu" -> {
+                return probed
+            }
+        }
         val size = sourceFile.length()
         return if (probed == BackendType.GPU && size in 1 until TINY_MODEL_CPU_BYTES) {
             Timber.d("EngineManager: tiny model (${size / (1024 * 1024)} MB) — using CPU backend")
@@ -103,14 +123,12 @@ class EngineManager @Inject constructor(
         generationsInFlight.incrementAndGet()
     }
 
-    /** Ends a generation; runs an unload deferred by [handleTrimMemory], if any. */
+    /** Ends a generation; runs an unload deferred by [handleTrimMemory] or [scheduleUnload], if any. */
     fun endGeneration() {
-        if (generationsInFlight.decrementAndGet() <= 0) {
-            generationsInFlight.set(0)
-            if (pendingTrimUnload.getAndSet(false)) {
-                Timber.d("EngineManager: running deferred memory-pressure unload")
-                unloadCurrent()
-            }
+        val remaining = generationsInFlight.updateAndGet { (it - 1).coerceAtLeast(0) }
+        if (remaining == 0 && pendingTrimUnload.getAndSet(false)) {
+            Timber.d("EngineManager: running deferred unload")
+            unloadCurrent()
         }
     }
 
@@ -151,10 +169,18 @@ class EngineManager @Inject constructor(
         return true
     }
 
-    /** Releases the engine taken by [tryBeginApiGeneration]. */
+    /** Releases the engine taken by [tryBeginApiGeneration]; drains any deferred trim unload. */
     fun endApiGeneration() {
         apiGenerationActive.set(false)
+        if (generationsInFlight.get() == 0 && pendingTrimUnload.getAndSet(false)) {
+            Timber.d("EngineManager: running deferred unload after API generation")
+            unloadCurrent()
+        }
     }
+
+    /** Optional callback fired whenever an active engine is unloaded (e.g. trim memory). */
+    @Volatile
+    var onEngineUnloaded: (() -> Unit)? = null
 
     /** ≤3 GB / Android Go device (see [LowRamDevice]). */
     fun isLowRamDevice(): Boolean = LowRamDevice.isLowRam(context)
@@ -173,9 +199,11 @@ class EngineManager @Inject constructor(
     /** [switchLock] held. Synchronous close + init; background only. */
     private fun switchToLiteRTLocked(modelPath: String) {
         val sourceFile = File(modelPath)
-        val target = ActiveEngine(EngineType.LITE_RT_LM, modelPath, backendFor(sourceFile))
-        if (getActiveEngine() == target) {
-            Timber.d("EngineManager: $target already loaded, skipping switch")
+        val isGguf = modelPath.endsWith(".gguf", ignoreCase = true)
+        val expectedType = if (isGguf) EngineType.LLAMA_CPP else EngineType.LITE_RT_LM
+        val current = getActiveEngine()
+        if (current != null && current.type == expectedType && current.modelPath == modelPath) {
+            Timber.d("EngineManager: $current already loaded, skipping switch")
             return
         }
         closeNowLocked()
@@ -184,6 +212,18 @@ class EngineManager @Inject constructor(
             error("EngineManager: model file does not exist at $modelPath")
         }
 
+        if (isGguf) {
+            val llama = llamaCppEngine
+                ?: error("EngineManager: LlamaCppEngine is not available for GGUF model $modelPath")
+            val target = ActiveEngine(EngineType.LLAMA_CPP, modelPath, BackendType.CPU)
+            Timber.d("EngineManager: initializing llama.cpp GGUF model=${modelPath.substringAfterLast("/")}")
+            llama.init(modelPath)
+            synchronized(fieldLock) { activeEngine = target }
+            Timber.d("EngineManager: llama.cpp engine now active")
+            return
+        }
+
+        val target = ActiveEngine(EngineType.LITE_RT_LM, modelPath, backendFor(sourceFile))
         Timber.d("EngineManager: initializing LiteRT-LM with backend=${target.backend} model=${modelPath.substringAfterLast("/")} (mmap, no copy)")
         try {
             initWith(target)
@@ -226,12 +266,35 @@ class EngineManager @Inject constructor(
                                 synchronized(fieldLock) { activeEngine = target }
                             }
                         }
+                        ioScope.launch {
+                            runCatching { cacheManager.touchAccess(modelPath) }
+                                .onFailure { Timber.w(it, "EngineManager: touchAccess failed") }
+                        }
                         return
                     } catch (retryEx: Exception) {
                         throw IllegalStateException(
                             "This model needs the ${required.name} backend, which failed on this device: ${retryEx.message}"
                         )
                     }
+                }
+            }
+            // Generic GPU → CPU resilience fallback: some .litertlm graphs fail
+            // GPU delegate compilation with opaque UNKNOWN JNI errors (e.g. LFM2.5
+            // 1.2B or user-imported HF models) yet initialize and run cleanly on
+            // XNNPACK CPU. Skip fallback only if the model explicitly required GPU.
+            if (target.backend == BackendType.GPU && required != BackendType.GPU) {
+                Timber.w(e, "EngineManager: GPU init failed for ${sourceFile.name}, falling back to CPU")
+                val cpuTarget = target.copy(backend = BackendType.CPU)
+                try {
+                    initWith(cpuTarget)
+                    synchronized(fieldLock) { activeEngine = cpuTarget }
+                    ioScope.launch {
+                        runCatching { cacheManager.touchAccess(modelPath) }
+                            .onFailure { Timber.w(it, "EngineManager: touchAccess failed") }
+                    }
+                    return
+                } catch (cpuEx: Exception) {
+                    Timber.e(cpuEx, "EngineManager: CPU fallback also failed for ${sourceFile.name}")
                 }
             }
             throw e
@@ -261,6 +324,11 @@ class EngineManager @Inject constructor(
      * Safe to call from any thread (same async-close contract as [unloadCurrent]).
      */
     fun scheduleUnload() {
+        if (generationsInFlight.get() > 0 || apiGenerationActive.get()) {
+            Timber.d("EngineManager: scheduleUnload deferred while generation is active")
+            pendingTrimUnload.set(true)
+            return
+        }
         requestUnload()
     }
 
@@ -274,10 +342,13 @@ class EngineManager @Inject constructor(
     private fun requestUnload() {
         val grabbed: ActiveEngine? = synchronized(fieldLock) {
             val current = activeEngine
-            activeEngine = null
+            if (current != null) {
+                activeEngine = null
+                pendingAsyncClose.set(true)
+            }
             current
         } ?: return
-        pendingAsyncClose.set(true)
+        runCatching { onEngineUnloaded?.invoke() }
         ioScope.launch {
             switchLock.withLock {
                 val current = synchronized(fieldLock) { activeEngine }
@@ -287,6 +358,11 @@ class EngineManager @Inject constructor(
                         liteRTLmEngine.close()
                     } catch (e: Exception) {
                         Timber.w(e, "EngineManager: error during unload of $grabbed")
+                    }
+                    try {
+                        llamaCppEngine?.close()
+                    } catch (e: Exception) {
+                        Timber.w(e, "EngineManager: error during llama.cpp unload of $grabbed")
                     }
                 } else {
                     Timber.d("EngineManager: unload of $grabbed superseded by ${current?.modelPath ?: "a completed switch"}, skipping close")
@@ -302,10 +378,14 @@ class EngineManager @Inject constructor(
      * would observe the fresh engine and stand down).
      */
     private fun closeNowLocked() {
+        pendingTrimUnload.set(false)
         val current = synchronized(fieldLock) {
             val cur = activeEngine
             activeEngine = null
             cur
+        }
+        if (current != null) {
+            runCatching { onEngineUnloaded?.invoke() }
         }
         if (current == null) {
             // requestUnload() nulls the field immediately but closes later on
@@ -319,6 +399,11 @@ class EngineManager @Inject constructor(
                 } catch (e: Exception) {
                     Timber.w(e, "EngineManager: error closing pending-unload engine")
                 }
+                try {
+                    llamaCppEngine?.close()
+                } catch (e: Exception) {
+                    Timber.w(e, "EngineManager: error closing pending-unload llama.cpp engine")
+                }
             }
             return
         }
@@ -327,6 +412,11 @@ class EngineManager @Inject constructor(
             liteRTLmEngine.close()
         } catch (e: Exception) {
             Timber.w(e, "EngineManager: error during unload of $current")
+        }
+        try {
+            llamaCppEngine?.close()
+        } catch (e: Exception) {
+            Timber.w(e, "EngineManager: error during llama.cpp unload of $current")
         }
     }
 
@@ -422,9 +512,7 @@ class EngineManager @Inject constructor(
         return null
     }
 
-    /** Returns true if any engine is currently loaded. */
-    @Synchronized
-    /** True while an engine is mounted. Field-locked read — Main-safe (2026-10-04). */
+    /** True while an engine is mounted. Field-locked read — Main-safe (no intrinsic monitor). */
     fun isEngineLoaded(): Boolean = getActiveEngine() != null
 
     /**
@@ -445,7 +533,7 @@ class EngineManager @Inject constructor(
         // Backgrounded mid-answer: closing the engine now would kill the
         // reply the user is waiting for. Defer the unload to the end of the
         // generation — unless the system is about to kill us anyway.
-        if (critical && level < TRIM_COMPLETE && generationsInFlight.get() > 0) {
+        if (critical && level < TRIM_COMPLETE && (generationsInFlight.get() > 0 || apiGenerationActive.get())) {
             Timber.d("EngineManager: memory pressure level=$level during generation — unload deferred")
             pendingTrimUnload.set(true)
             return
@@ -491,6 +579,9 @@ class EngineManager @Inject constructor(
 
     /** Returns the LiteRT-LM engine directly for advanced usage. */
     fun getLiteRTLmEngine(): LiteRTLmEngine = liteRTLmEngine
+
+    /** Returns the llama.cpp GGUF engine, if available. */
+    fun getLlamaCppEngine(): LlamaCppEngine? = llamaCppEngine
 }
 
 // ComponentCallbacks2 trim levels (literal values: several constants are

@@ -14,9 +14,12 @@ on:
 concurrency:
   group: release-${{ github.event.workflow_run.head_branch }}
 
+permissions:
+  contents: read
+
 jobs:
   release:
-    if: ${{ github.event.workflow_run.conclusion == 'success' }}
+    if: ${{ github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success' }}
     runs-on: ubuntu-latest
 
     steps:
@@ -34,7 +37,10 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
-          packages: 'platforms;android-35 platforms;android-36 build-tools;36.0.0 ndk;27.2.12479018'
+          packages: 'platforms;android-35 platforms;android-36 build-tools;36.0.0 ndk;27.2.12479018 cmake;3.22.1'
+
+      - name: Fetch native third-party sources
+        run: bash scripts/fetch_third_party.sh
 
       - name: Write local.properties
         run: echo "sdk.dir=$ANDROID_HOME" > local.properties

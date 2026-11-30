@@ -26,4 +26,12 @@ interface GroundedSourceDao {
 
     @Query("SELECT * FROM grounded_sources WHERE message_id = :messageId ORDER BY source_index ASC")
     suspend fun getByMessage(messageId: Long): List<GroundedSourceEntity>
+
+    @Query(
+        "SELECT gs.* FROM grounded_sources gs " +
+            "INNER JOIN messages m ON m.id = gs.message_id " +
+            "WHERE m.conversation_id = :conversationId " +
+            "ORDER BY gs.message_id ASC, gs.source_index ASC"
+    )
+    suspend fun getByConversation(conversationId: Long): List<GroundedSourceEntity>
 }

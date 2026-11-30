@@ -34,6 +34,20 @@ data class ChatMessage(
     val audioPath: String? = null,
     val audioDurationMs: Long = 0,
     val transcript: String? = null,
+    /** Collapsible per-turn tool-call audit trace rendered above assistant answers. */
+    val toolCalls: List<ToolCallRecord> = emptyList(),
+)
+
+/** Structured summary of a single tool invocation for collapsible UI cards. */
+data class ToolCallRecord(
+    val toolName: String,
+    val displayTitle: String,
+    val argumentsSummary: String,
+    val resultSummary: String,
+    val failed: Boolean = false,
+    val generatedImageDataUrl: String? = null,
+    val generatedAudioPath: String? = null,
+    val generatedAudioDurationMs: Long = 0L,
 )
 
 /** Phase 50 (WEB-06): why a grounded turn fell back to the model-only path. */

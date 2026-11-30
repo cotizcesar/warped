@@ -37,6 +37,7 @@ class WarpedApplication : Application(), Configuration.Provider, SingletonImageL
 
     @Inject lateinit var workerFactory: HiltWorkerFactory
     @Inject lateinit var engineManager: EngineManager
+    @Inject lateinit var modelAllowlistRepository: com.warped.data.repository.ModelAllowlistRepository
 
     override val workManagerConfiguration: Configuration
         get() = Configuration.Builder()
@@ -57,7 +58,9 @@ class WarpedApplication : Application(), Configuration.Provider, SingletonImageL
      */
     override fun newImageLoader(context: Context): ImageLoader {
         val coilHttp = OkHttpClient.Builder()
+            .dns(com.warped.data.remote.network.PublicOnlyDns)
             .followRedirects(true)
+            .followSslRedirects(false)
             .build()
         return ImageLoader.Builder(context)
             .memoryCache {
@@ -85,12 +88,18 @@ class WarpedApplication : Application(), Configuration.Provider, SingletonImageL
         super.onCreate()
         // Keystore/MasterKey IO must not block startup (ANR risk) — the
         // removal is idempotent so async timing is safe.
-        backgroundScope.launch { cleanupOrphanedSearchAlias() }
+        backgroundScope.launch {
+            cleanupOrphanedSearchAlias()
+            // Pre-parse the bundled model catalog and probe CPU topology off-main
+            // so opening the Catalog or first local turn pays zero main-thread I/O.
+            runCatching { modelAllowlistRepository.models }
+            runCatching { com.warped.data.local.inference.CpuTopology.performanceCoreCount() }
+        }
         // One-shot display-name heal: rows saved with the raw file stem
         // get the catalog display name (or prettified stem). Idempotent —
         // a no-op once healed — and never throwing (locked DB must not
         // break launch).
-        backgroundScope.launch { healModelNames() }
+        healModelNames()
         createNotificationChannels()
         // Chain the previous handler (lint DefaultUncaughtExceptionDelegation):
         // log first, then delegate so crash reporting still fires; only when

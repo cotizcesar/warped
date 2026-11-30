@@ -47,8 +47,12 @@ class ChatBackupViewModel @Inject constructor(
         if (_uiState.value.busy) return
         _uiState.update { it.copy(busy = true, lastWasRestore = restore) }
         viewModelScope.launch {
-            val outcome = block()
-            _uiState.update { it.copy(busy = false, outcome = outcome) }
+            var outcome: BackupOutcome = BackupOutcome.Failed(null)
+            try {
+                outcome = block()
+            } finally {
+                _uiState.update { it.copy(busy = false, outcome = outcome) }
+            }
         }
     }
 }

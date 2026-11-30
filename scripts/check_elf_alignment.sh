@@ -44,6 +44,11 @@ if [ "${#SOS[@]}" -eq 0 ]; then
   exit 1
 fi
 
+command -v readelf >/dev/null 2>&1 || {
+  echo "ERROR: readelf is required to verify 16 KB ELF alignment" >&2
+  exit 1
+}
+
 FAIL=0
 for so in "${SOS[@]}"; do
   # Relativize for stable output: strip temp prefix, keep lib/<abi>/<name>
@@ -53,14 +58,20 @@ for so in "${SOS[@]}"; do
   # segment on one line so $NF is the Align column even for 64-bit ELFs
   # (without -W, 64-bit addresses wrap and $NF would be VirtAddr, not Align).
   misaligned=0
+  loads=0
   while read -r align; do
+    [ -z "$align" ] && continue
+    loads=$((loads + 1))
     # align is hex like 0x4000; compare numerically.
     dec=$((align))
     if [ "$dec" -lt 16384 ]; then
       misaligned=1
     fi
-  done < <(readelf -lW "$so" | awk '/^  LOAD/ {print $NF}')
-  if [ "$misaligned" -eq 1 ]; then
+  done < <(readelf -lW "$so" | awk '/^[[:space:]]*LOAD[[:space:]]/ {print $NF}')
+  if [ "$loads" -eq 0 ]; then
+    echo "UNREADABLE (0 PT_LOAD segments) $rel"
+    FAIL=1
+  elif [ "$misaligned" -eq 1 ]; then
     echo "MISALIGNED $rel"
     FAIL=1
   else

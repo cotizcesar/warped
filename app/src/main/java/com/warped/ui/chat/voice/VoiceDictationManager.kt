@@ -32,9 +32,17 @@ class VoiceDictationManager(
     private val onPartial: (String) -> Unit,
     private val onFinal: (String) -> Unit,
     private val onError: (Int) -> Unit,
+    private val onRmsChanged: (Float) -> Unit = {},
 ) {
     @Volatile
     private var recognizer: SpeechRecognizer? = null
+
+    /** Monotonic session counter; suppresses stale async callbacks after stop()/destroy(). */
+    @Volatile
+    private var sessionGen: Long = 0L
+
+    @Volatile
+    private var stopped: Boolean = true
 
     /**
      * True when the platform can serve recognition on this device. The
@@ -65,48 +73,65 @@ class VoiceDictationManager(
      * case — WR-01). Async failures always surface via [onError].
      */
     fun start(): Boolean {
+        val myGen = ++sessionGen
+        stopped = false
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(
                 RecognizerIntent.EXTRA_LANGUAGE_MODEL,
                 RecognizerIntent.LANGUAGE_MODEL_FREE_FORM,
             )
-            // Device locale explicitly: without this some recognizers
-            // default to en-US and transcribe Spanish speech as English.
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
+            // Device locale explicitly as BCP-47 tag String (Intent.getStringExtra
+            // returns null if a raw Locale Serializable is passed).
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
         }
         val listener = object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) = Unit
-            override fun onBeginningOfSpeech() = Unit
-            override fun onRmsChanged(rmsdB: Float) = Unit
+            private fun isStale(): Boolean = stopped || myGen != sessionGen
+
+            override fun onReadyForSpeech(params: Bundle?) {
+                if (isStale()) return
+                Timber.d("Voice: ready for speech")
+            }
+            override fun onBeginningOfSpeech() {
+                if (isStale()) return
+                Timber.d("Voice: speech began")
+            }
+            override fun onRmsChanged(rmsdB: Float) {
+                if (isStale()) return
+                val normalized = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
+                this@VoiceDictationManager.onRmsChanged(normalized)
+            }
             override fun onBufferReceived(buffer: ByteArray?) = Unit
-            override fun onEndOfSpeech() = Unit
+            override fun onEndOfSpeech() {
+                if (isStale()) return
+                Timber.d("Voice: end of speech")
+            }
             override fun onEvent(eventType: Int, params: Bundle?) = Unit
 
             override fun onPartialResults(partialResults: Bundle?) {
-                firstResult(partialResults)?.let { this@VoiceDictationManager.onPartial(it) }
+                if (isStale()) return
+                firstResult(partialResults)?.let {
+                    Timber.d("Voice: partial (%d chars)", it.length)
+                    this@VoiceDictationManager.onPartial(it)
+                }
             }
 
             override fun onResults(results: Bundle?) {
-                // CR-02: an empty final still ends the session — forward it
-                // blank so the owner clears its listening flag. The
-                // platform recognizer is single-shot: on silence/timeout
-                // it stops by itself, and without this the UI stays stuck
-                // on the stop toggle for a dead recognizer.
-                this@VoiceDictationManager.onFinal(firstResult(results).orEmpty())
+                if (isStale()) return
+                val text = firstResult(results).orEmpty()
+                Timber.d("Voice: final (%d chars)", text.length)
+                this@VoiceDictationManager.onFinal(text)
             }
 
             override fun onError(error: Int) {
+                if (isStale()) return
+                Timber.w("Voice: SpeechRecognizer onError(%d)", error)
                 this@VoiceDictationManager.onError(error)
             }
         }
         try {
-            // WR-02: reset any error/busy state before (re)starting. After
-            // an error the platform typically requires cancel() before the
-            // next startListening, or it fails with ERROR_RECOGNIZER_BUSY
-            // (stopListening alone does not reset the error state). Best
-            // effort: a missing instance means nothing to reset.
+            // WR-02: reset any error/busy state before (re)starting.
             try {
                 recognizer?.cancel()
             } catch (e: Exception) {
@@ -124,17 +149,25 @@ class VoiceDictationManager(
             return true
         } catch (e: Exception) {
             Timber.w(e, "Voice: startListening failed")
+            stopped = true
             onError(SpeechRecognizer.ERROR_CLIENT)
             return false
         }
     }
 
-    /** Stop listening, keeping the recognizer for a later restart. */
+    /** Stop listening and suppress any trailing async platform callbacks. */
     fun stop() {
+        stopped = true
+        sessionGen++
         try {
             recognizer?.stopListening()
         } catch (e: Exception) {
             Timber.w(e, "Voice: stopListening failed")
+        }
+        try {
+            recognizer?.cancel()
+        } catch (e: Exception) {
+            Timber.w(e, "Voice: cancel failed")
         }
     }
 
@@ -144,10 +177,12 @@ class VoiceDictationManager(
      * onCleared) so no recognizer leaks past the screen.
      */
     fun destroy() {
+        stopped = true
+        sessionGen++
         try {
-            recognizer?.stopListening()
+            recognizer?.cancel()
         } catch (e: Exception) {
-            Timber.w(e, "Voice: destroy stopListening failed")
+            Timber.w(e, "Voice: destroy cancel failed")
         }
         try {
             recognizer?.destroy()

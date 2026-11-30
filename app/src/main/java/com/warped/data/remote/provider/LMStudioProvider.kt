@@ -70,17 +70,20 @@ class LMStudioProvider(
     private val multiUrlFetcher: MultiUrlFetcher? = null,
     private val webPageFetcher: WebPageFetcher? = null,
     private val advancedPreferences: AdvancedPreferences? = null,
+    private val unifiedToolExecutor: com.warped.data.agentic.UnifiedToolExecutor? = null,
 ) : LlmProvider {
     override val type = ProviderType.LM_STUDIO
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(120, TimeUnit.SECONDS)
-        .addInterceptor(HttpLoggingInterceptor().apply {
-            level = HttpLoggingInterceptor.Level.BASIC
-        })
+    private val client = ProviderHttpClient.newBuilder()
         .apply {
+            if (com.warped.BuildConfig.DEBUG) {
+                addInterceptor(HttpLoggingInterceptor { msg -> Timber.tag("LMStudio").d(msg) }.apply {
+                    redactHeader("Authorization")
+                    redactHeader("x-api-key")
+                    level = HttpLoggingInterceptor.Level.BASIC
+                })
+            }
             if (!apiKey.isNullOrBlank()) {
                 addInterceptor { chain ->
                     // Docs use `Authorization: Bearer` on the native REST
@@ -98,7 +101,7 @@ class LMStudioProvider(
         .build()
 
     private val retrofit = Retrofit.Builder()
-        .baseUrl(baseUrl)
+        .baseUrl(baseUrl.trimEnd('/') + "/")
         .client(client)
         .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
         .build()
@@ -111,40 +114,44 @@ class LMStudioProvider(
         // tools support — the one-retry fallback absorbs a wrong pick);
         // unarmed turns keep the exact native `/api/v1/chat` path below
         // (images, integrations, reasoning, stats untouched).
-        if (isLoopArmed(request.webOverride)) {
+        val webArmed = isLoopArmed(request.webOverride)
+        val ddgRepo = ddg
+        val fetchAll = multiUrlFetcher
+        val net = webPageFetcher
+        val armTools = webArmed ||
+            (unifiedToolExecutor != null && ddgRepo != null && fetchAll != null && net != null) ||
+            (!request.documentBlock.isNullOrBlank() && ddgRepo != null && fetchAll != null && net != null)
+        if (armTools && ddgRepo != null && fetchAll != null && net != null) {
             // Quick-task (remote-image-carry): compat rounds carry history
-            // images as `image_url` parts (shared K=3 rule).
+            // images as `image_url` parts (shared K=3 rule). Preserve system prompt!
             val baseMessages = mapOpenAiHistory(
                 request.messages,
-                includeSystem = false,
+                includeSystem = true,
                 sanitizeUser = inputSanitizer::sanitize,
                 currentImages = request.images,
             )
-            val ddgRepo = ddg
-            val fetchAll = multiUrlFetcher
-            val net = webPageFetcher
-            if (ddgRepo != null && fetchAll != null && net != null) {
-                with(CompatToolLoop) {
-                    runTurn(
-                        client = client,
-                        json = json,
-                        postUrl = baseUrl.trimEnd('/') + "/v1/chat/completions",
-                        modelId = modelId,
-                        baseMessages = baseMessages,
-                        request = request,
-                        ddg = ddgRepo,
-                        multiUrlFetcher = fetchAll,
-                        webPageFetcher = net,
-                        logTag = "LMStudio",
-                        // WR-01: forward the compat-loop socket to the
-                        // helper-owned handle as well as the provider
-                        // field, so stopResponse() reaches armed turns.
-                        onCallCreated = { currentCall = it; callHook(it) },
-                        onCallCleared = { currentCall = null },
-                    )
-                }
-                return@flow
+            with(CompatToolLoop) {
+                runTurn(
+                    client = client,
+                    json = json,
+                    postUrl = ApiUrls.endpoint(baseUrl, ApiUrls.CHAT_COMPLETIONS),
+                    modelId = modelId,
+                    baseMessages = baseMessages,
+                    request = request,
+                    ddg = ddgRepo,
+                    multiUrlFetcher = fetchAll,
+                    webPageFetcher = net,
+                    logTag = "LMStudio",
+                    // WR-01: forward the compat-loop socket to the
+                    // helper-owned handle as well as the provider
+                    // field, so stopResponse() reaches armed turns.
+                    onCallCreated = { currentCall = it; callHook(it) },
+                    onCallCleared = { currentCall = null },
+                    unifiedToolExecutor = unifiedToolExecutor,
+                    webToolsEnabled = webArmed,
+                )
             }
+            return@flow
         }
         chat(
             request,
@@ -259,21 +266,30 @@ class LMStudioProvider(
         val allInput = mutableListOf<LmStudioInputItem>()
         allInput += currentImages.map { LmStudioInputItem(type = "image", dataUrl = it) }
         messages.forEachIndexed { index, msg ->
-            if (msg.role == Role.SYSTEM || msg.content.isBlank()) return@forEachIndexed
-            kept[index]?.forEach { url ->
+            if (msg.role == Role.SYSTEM) return@forEachIndexed
+            val carried = kept[index]
+            val effectiveText = if (msg.role == Role.USER) {
+                msg.content.ifBlank { msg.transcript.orEmpty() }
+            } else {
+                msg.content
+            }
+            if (effectiveText.isBlank() && carried.isNullOrEmpty()) return@forEachIndexed
+            carried?.forEach { url ->
                 allInput += LmStudioInputItem(type = "image", dataUrl = url)
             }
-            val content = when (msg.role) {
-                Role.USER -> inputSanitizer.sanitize(msg.content)
-                Role.TOOL -> {
-                    val idx = msg.content.indexOf('\n')
-                    val toolId = if (idx < 0) msg.content else msg.content.substring(0, idx)
-                    val summary = if (idx < 0) "" else msg.content.substring(idx + 1)
-                    "Used ${toolDisplayNameCapitalized(toolId)}: $summary"
+            if (effectiveText.isNotBlank()) {
+                val content = when (msg.role) {
+                    Role.USER -> inputSanitizer.sanitize(effectiveText)
+                    Role.TOOL -> {
+                        val idx = effectiveText.indexOf('\n')
+                        val toolId = if (idx < 0) effectiveText else effectiveText.substring(0, idx)
+                        val summary = if (idx < 0) "" else effectiveText.substring(idx + 1)
+                        "Used ${toolDisplayNameCapitalized(toolId)}: $summary"
+                    }
+                    else -> effectiveText
                 }
-                else -> msg.content
+                allInput += LmStudioInputItem(type = "text", content = content)
             }
-            allInput += LmStudioInputItem(type = "text", content = content)
         }
         return systemMessage to allInput
     }
@@ -351,14 +367,22 @@ class LMStudioProvider(
                         try {
                             while (!source.exhausted()) {
                                 val line = source.readUtf8Line() ?: break
-                                bodyAccumulator.appendLine(line)
+                                if (!sawSse && bodyAccumulator.length < 2 * 1024 * 1024) {
+                                    bodyAccumulator.appendLine(line)
+                                }
                                 when {
                                     line.startsWith("event:") -> {
                                         currentEvent = line.removePrefix("event:").trim()
-                                        sawSse = true
+                                        if (!sawSse) {
+                                            sawSse = true
+                                            bodyAccumulator.setLength(0)
+                                        }
                                     }
                                     line.startsWith("data:") -> {
-                                        sawSse = true
+                                        if (!sawSse) {
+                                            sawSse = true
+                                            bodyAccumulator.setLength(0)
+                                        }
                                         val data = line.removePrefix("data:").trim()
                                         if (data == "[DONE]") break
                                         try {

@@ -33,8 +33,8 @@ class LanguageDetector @Inject constructor() {
         "javascript" to setOf("function", "const", "let", "var", "return", "if", "else", "for", "while", "try", "catch", "throw", "new", "this", "class", "export", "import", "async", "await", "typeof"),
         "typescript" to setOf("interface", "type", "enum", "namespace", "declare", "readonly", "as", "is", "keyof", "infer", "extends", "implements", "abstract", "public", "private", "protected", "static", "export", "import"),
         "kotlin" to setOf("fun", "val", "var", "class", "object", "interface", "data", "sealed", "when", "if", "else", "for", "while", "return", "suspend", "override", "private", "internal", "companion", "constructor"),
-        "java" to setOf("public", "private", "protected", "static", "final", "class", "interface", "extends", "implements", "void", "int", "boolean", "String", "return", "if", "else", "for", "while", "new", "try"),
-        "c" to setOf("int", "char", "float", "double", "void", "struct", "typedef", "sizeof", "return", "if", "else", "for", "while", "switch", "case", "break", "continue", "include", "define", "NULL"),
+        "java" to setOf("public", "private", "protected", "static", "final", "class", "interface", "extends", "implements", "void", "int", "boolean", "string", "return", "if", "else", "for", "while", "new", "try"),
+        "c" to setOf("int", "char", "float", "double", "void", "struct", "typedef", "sizeof", "return", "if", "else", "for", "while", "switch", "case", "break", "continue", "include", "define", "null"),
         "cpp" to setOf("class", "public", "private", "protected", "virtual", "override", "template", "typename", "namespace", "using", "std", "vector", "string", "auto", "constexpr", "include", "return", "if", "else", "for"),
         "rust" to setOf("fn", "let", "mut", "pub", "struct", "impl", "trait", "enum", "match", "if", "else", "for", "while", "loop", "return", "use", "mod", "self", "unsafe", "where"),
         "go" to setOf("func", "var", "const", "type", "struct", "interface", "package", "import", "return", "if", "else", "for", "range", "go", "defer", "chan", "select", "map", "make", "append"),
@@ -55,7 +55,7 @@ class LanguageDetector @Inject constructor() {
     }
 
     private fun autoDetect(code: String): String {
-        val words = code.split(Regex("[\\s(){}\\[\\];:,.=<>!+\\-*/%&|^~?'\"`@#\$\\\\]+"))
+        val words = code.split(WORD_SPLIT_REGEX)
             .map { it.lowercase() }
             .filter { it.length >= 2 }
             .toSet()
@@ -64,6 +64,10 @@ class LanguageDetector @Inject constructor() {
         }
         val best = scores.maxByOrNull { it.second } ?: return "plaintext"
         return if (best.second >= 2) best.first else "plaintext"
+    }
+
+    private companion object {
+        val WORD_SPLIT_REGEX = Regex("[\\s(){}\\[\\];:,.=<>!+\\-*/%&|^~?'\"`@#\$\\\\]+")
     }
 
     fun resolveSyntaxLanguage(language: String): SyntaxLanguage {

@@ -53,12 +53,18 @@ class ToolCallAccumulator {
 
     private val slots = mutableMapOf<Int, Slot>()
 
-    /** Feeds one SSE `tool_calls` entry. Never throws. */
+    /** Feeds one SSE `tool_calls` entry. Never throws. Bounded against hostile streams. */
     fun feed(index: Int, id: String?, name: String?, argumentsFragment: String?) {
-        val slot = slots.getOrPut(index) { Slot() }
+        val slot = slots[index] ?: run {
+            if (slots.size >= MAX_SLOTS) return
+            Slot().also { slots[index] = it }
+        }
         if (slot.id == null && !id.isNullOrEmpty()) slot.id = id
         if (slot.name == null && !name.isNullOrEmpty()) slot.name = name
-        if (!argumentsFragment.isNullOrEmpty()) slot.args.append(argumentsFragment)
+        if (!argumentsFragment.isNullOrEmpty() && slot.args.length < MAX_ARGS_CHARS) {
+            val remaining = MAX_ARGS_CHARS - slot.args.length
+            slot.args.append(if (argumentsFragment.length <= remaining) argumentsFragment else argumentsFragment.take(remaining))
+        }
     }
 
     /** True once at least one index has been seen (partial or whole). */
@@ -82,6 +88,11 @@ class ToolCallAccumulator {
     /** Clears all slots (fresh accumulator per round; never reuse across rounds). */
     fun reset() {
         slots.clear()
+    }
+
+    private companion object {
+        const val MAX_SLOTS = 32
+        const val MAX_ARGS_CHARS = 65_536
     }
 }
 
@@ -113,10 +124,14 @@ fun parseToolArgs(raw: String): Map<String, Any?>? {
 
 private fun jsonElementToAny(element: JsonElement): Any? = when (element) {
     is JsonNull -> null
-    is JsonPrimitive -> element.booleanOrNull
-        ?: element.longOrNull
-        ?: element.doubleOrNull
-        ?: element.content
-    is JsonObject -> element.toString()
-    is JsonArray -> element.toString()
+    is JsonPrimitive -> if (element.isString) {
+        element.content
+    } else {
+        element.booleanOrNull
+            ?: element.longOrNull
+            ?: element.doubleOrNull
+            ?: element.content
+    }
+    is JsonObject -> element.mapValues { (_, v) -> jsonElementToAny(v) }
+    is JsonArray -> element.map { jsonElementToAny(it) }
 }

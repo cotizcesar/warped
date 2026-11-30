@@ -29,7 +29,8 @@ val MIGRATION_7_8 = object : Migration(7, 8) {
                 file_name TEXT NOT NULL,
                 file_url TEXT NOT NULL,
                 total_bytes INTEGER NOT NULL DEFAULT 0,
-                downloaded_bytes INTEGER NOT NULL DEFAULT 0
+                downloaded_bytes INTEGER NOT NULL DEFAULT 0,
+                is_gated INTEGER NOT NULL DEFAULT 0
             )
         """.trimIndent())
     }
@@ -205,6 +206,85 @@ val MIGRATION_18_19 = object : Migration(18, 19) {
         db.execSQL(
             "CREATE INDEX IF NOT EXISTS `index_library_chunks_document_id` " +
                 "ON `library_chunks` (`document_id`)"
+        )
+    }
+}
+
+val MIGRATION_19_20 = object : Migration(19, 20) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        var hasIsGated = false
+        db.query("PRAGMA table_info(`download_checkpoints`)").use { cursor ->
+            val nameIdx = cursor.getColumnIndex("name")
+            while (cursor.moveToNext()) {
+                if (nameIdx >= 0 && cursor.getString(nameIdx) == "is_gated") {
+                    hasIsGated = true
+                    break
+                }
+            }
+        }
+        // Rebuild download_checkpoints unconditionally so both legacy v7->v8
+        // databases (missing `is_gated`) and v8..v19 databases (where `is_gated`
+        // had no SQL DEFAULT 0) converge on the exact v20 schema.
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `download_checkpoints_new` (" +
+                "`model_id` TEXT NOT NULL, " +
+                "`file_name` TEXT NOT NULL, " +
+                "`file_url` TEXT NOT NULL, " +
+                "`total_bytes` INTEGER NOT NULL, " +
+                "`downloaded_bytes` INTEGER NOT NULL, " +
+                "`is_gated` INTEGER NOT NULL DEFAULT 0, " +
+                "PRIMARY KEY(`model_id`))"
+        )
+        val isGatedExpr = if (hasIsGated) "`is_gated`" else "0"
+        db.execSQL(
+            "INSERT INTO `download_checkpoints_new` " +
+                "(`model_id`, `file_name`, `file_url`, `total_bytes`, `downloaded_bytes`, `is_gated`) " +
+                "SELECT `model_id`, `file_name`, `file_url`, `total_bytes`, `downloaded_bytes`, $isGatedExpr " +
+                "FROM `download_checkpoints`"
+        )
+        db.execSQL("DROP TABLE `download_checkpoints`")
+        db.execSQL("ALTER TABLE `download_checkpoints_new` RENAME TO `download_checkpoints`")
+        db.execSQL(
+            "DELETE FROM `local_models` WHERE `id` NOT IN (" +
+                "SELECT MAX(`id`) FROM `local_models` GROUP BY `file_path`)"
+        )
+        db.execSQL(
+            "CREATE UNIQUE INDEX IF NOT EXISTS `index_local_models_file_path` " +
+                "ON `local_models` (`file_path`)"
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_conversations_updated_at` " +
+                "ON `conversations` (`updated_at`)"
+        )
+    }
+}
+
+val MIGRATION_20_21 = object : Migration(20, 21) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `user_memories` (" +
+                "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                "`memory_key` TEXT NOT NULL, " +
+                "`fact` TEXT NOT NULL, " +
+                "`updated_at` INTEGER NOT NULL)"
+        )
+        db.execSQL(
+            "CREATE UNIQUE INDEX IF NOT EXISTS `index_user_memories_memory_key` " +
+                "ON `user_memories` (`memory_key`)"
+        )
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `mcp_servers` (" +
+                "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                "`name` TEXT NOT NULL, " +
+                "`url` TEXT NOT NULL, " +
+                "`auth_header` TEXT, " +
+                "`enabled` INTEGER NOT NULL, " +
+                "`cached_tools_json` TEXT NOT NULL, " +
+                "`last_synced_at` INTEGER NOT NULL)"
+        )
+        db.execSQL(
+            "CREATE UNIQUE INDEX IF NOT EXISTS `index_mcp_servers_url` " +
+                "ON `mcp_servers` (`url`)"
         )
     }
 }

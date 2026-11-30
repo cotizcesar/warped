@@ -7,6 +7,7 @@ import com.warped.R
 import com.warped.domain.model.ConversationTranscript
 import com.warped.domain.repository.ChatRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import timber.log.Timber
@@ -44,6 +45,8 @@ class ChatBackupManager @Inject constructor(
     suspend fun conversationMarkdown(conversationId: Long): String? = withContext(Dispatchers.IO) {
         try {
             chatRepository.exportConversation(conversationId)?.let(::markdownOf)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Timber.e(e, "ChatBackup: markdown export failed")
             null
@@ -58,13 +61,14 @@ class ChatBackupManager @Inject constructor(
         try {
             val transcript = chatRepository.exportConversation(conversationId)
                 ?: return@withContext BackupOutcome.Failed(null)
-            val text = when (format) {
-                ChatExportFormat.MARKDOWN -> markdownOf(transcript)
-                ChatExportFormat.JSON -> jsonOf(listOf(transcript), includeImages = false)
-                ChatExportFormat.JSON_WITH_IMAGES -> jsonOf(listOf(transcript), includeImages = true)
+            when (format) {
+                ChatExportFormat.MARKDOWN -> writeText(uri, markdownOf(transcript))
+                ChatExportFormat.JSON -> writeBackupStream(uri, listOf(transcript), includeImages = false)
+                ChatExportFormat.JSON_WITH_IMAGES -> writeBackupStream(uri, listOf(transcript), includeImages = true)
             }
-            writeText(uri, text)
             BackupOutcome.Exported(1)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Timber.e(e, "ChatBackup: export of conversation failed")
             BackupOutcome.Failed(null)
@@ -74,8 +78,10 @@ class ChatBackupManager @Inject constructor(
     suspend fun backupAll(uri: Uri, includeImages: Boolean): BackupOutcome = withContext(Dispatchers.IO) {
         try {
             val all = chatRepository.exportAllConversations()
-            writeText(uri, jsonOf(all, includeImages))
+            writeBackupStream(uri, all, includeImages)
             BackupOutcome.Exported(all.size)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Timber.e(e, "ChatBackup: full backup failed")
             BackupOutcome.Failed(null)
@@ -84,8 +90,17 @@ class ChatBackupManager @Inject constructor(
 
     suspend fun restore(uri: Uri): BackupOutcome = withContext(Dispatchers.IO) {
         try {
-            val text = readText(uri) ?: return@withContext BackupOutcome.Failed(BackupError.TOO_LARGE)
-            when (val decoded = ChatBackupCodec.decode(text)) {
+            val input = context.contentResolver.openInputStream(uri)
+                ?: throw IOException("Cannot open $uri for reading")
+            val decoded = input.use { raw ->
+                val bounded = BoundedInputStream(raw, ChatBackupCodec.MAX_BACKUP_BYTES)
+                try {
+                    ChatBackupCodec.decodeFromStream(bounded)
+                } catch (_: SizeLimitExceededException) {
+                    return@withContext BackupOutcome.Failed(BackupError.TOO_LARGE)
+                }
+            }
+            when (decoded) {
                 is BackupDecodeResult.Failure -> BackupOutcome.Failed(decoded.error)
                 is BackupDecodeResult.Success -> {
                     val imports = ChatBackupCodec.toImports(
@@ -96,6 +111,8 @@ class ChatBackupManager @Inject constructor(
                     BackupOutcome.Imported(chatRepository.importConversations(imports))
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Timber.e(e, "ChatBackup: restore failed")
             BackupOutcome.Failed(null)
@@ -119,15 +136,17 @@ class ChatBackupManager @Inject constructor(
             zone = ZoneId.systemDefault(),
         )
 
-    private fun jsonOf(transcripts: List<ConversationTranscript>, includeImages: Boolean): String =
-        ChatBackupCodec.encode(
-            ChatBackupCodec.toBackupFile(
-                transcripts,
-                includeImages = includeImages,
-                exportedAt = Instant.now(),
-                appVersion = BuildConfig.VERSION_NAME,
-            ),
+    private fun writeBackupStream(uri: Uri, transcripts: List<ConversationTranscript>, includeImages: Boolean) {
+        val file = ChatBackupCodec.toBackupFile(
+            transcripts,
+            includeImages = includeImages,
+            exportedAt = Instant.now(),
+            appVersion = BuildConfig.VERSION_NAME,
         )
+        val out = context.contentResolver.openOutputStream(uri, "wt")
+            ?: throw IOException("Cannot open $uri for writing")
+        out.buffered().use { ChatBackupCodec.encodeToStream(file, it) }
+    }
 
     private fun writeText(uri: Uri, text: String) {
         // "wt" truncates when the provider reuses an existing document.
@@ -136,28 +155,28 @@ class ChatBackupManager @Inject constructor(
         out.bufferedWriter(Charsets.UTF_8).use { it.write(text) }
     }
 
-    /** Reads at most [ChatBackupCodec.MAX_BACKUP_BYTES]; null when larger. */
-    private fun readText(uri: Uri): String? {
-        val input = context.contentResolver.openInputStream(uri)
-            ?: throw IOException("Cannot open $uri for reading")
-        input.use { stream ->
-            val bytes = stream.readNBytesCompat(ChatBackupCodec.MAX_BACKUP_BYTES + 1)
-            if (bytes.size > ChatBackupCodec.MAX_BACKUP_BYTES) return null
-            return bytes.toString(Charsets.UTF_8)
-        }
-    }
+    private class SizeLimitExceededException : IOException("Backup exceeds size limit")
 
-    private fun java.io.InputStream.readNBytesCompat(limit: Long): ByteArray {
-        val out = java.io.ByteArrayOutputStream()
-        val buf = ByteArray(DEFAULT_BUFFER_SIZE)
-        var total = 0L
-        while (total < limit) {
-            val n = read(buf, 0, minOf(buf.size.toLong(), limit - total).toInt())
-            if (n < 0) break
-            out.write(buf, 0, n)
-            total += n
+    private class BoundedInputStream(
+        private val delegate: java.io.InputStream,
+        private val maxBytes: Long,
+    ) : java.io.InputStream() {
+        private var readSoFar = 0L
+
+        override fun read(): Int {
+            val b = delegate.read()
+            if (b >= 0 && ++readSoFar > maxBytes) throw SizeLimitExceededException()
+            return b
         }
-        return out.toByteArray()
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            val n = delegate.read(b, off, len)
+            if (n > 0) {
+                readSoFar += n
+                if (readSoFar > maxBytes) throw SizeLimitExceededException()
+            }
+            return n
+        }
     }
 
     companion object {

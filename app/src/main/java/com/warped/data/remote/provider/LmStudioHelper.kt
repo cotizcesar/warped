@@ -64,6 +64,7 @@ class LmStudioHelper @Inject constructor(
     private val multiUrlFetcher: MultiUrlFetcher? = null,
     private val webPageFetcher: WebPageFetcher? = null,
     private val advancedPreferences: AdvancedPreferences? = null,
+    private val unifiedToolExecutor: com.warped.data.agentic.UnifiedToolExecutor? = null,
 ) : LlmModelHelper {
 
     override val type: ProviderType = ProviderType.LM_STUDIO
@@ -253,6 +254,7 @@ class LmStudioHelper @Inject constructor(
             multiUrlFetcher = multiUrlFetcher,
             webPageFetcher = webPageFetcher,
             advancedPreferences = advancedPreferences,
+            unifiedToolExecutor = unifiedToolExecutor,
         )
     }
 
@@ -281,16 +283,23 @@ class LmStudioHelper @Inject constructor(
  */
 internal class ThinkStripFilter {
     private var inThought = false
+    private var pendingTail = ""
 
     fun filterDelta(s: String): String {
-        var rest = LmStripPairRegex.replace(s, "")
+        val combined = pendingTail + s
+        pendingTail = ""
+        var rest = LmStripPairRegex.replace(combined, "")
         if (!rest.contains('<', ignoreCase = false) && !inThought) return rest
         val out = StringBuilder()
         while (true) {
             val lower = rest.lowercase()
             if (inThought) {
                 val close = lower.indexOf(CLOSE_TAG)
-                if (close < 0) return out.toString()
+                if (close < 0) {
+                    // Hold tail in case `</think>` is split across chunks.
+                    pendingTail = rest.takeLast(CLOSE_TAG.length - 1)
+                    return out.toString()
+                }
                 rest = rest.substring(close + CLOSE_TAG.length)
                 inThought = false
             } else {
@@ -301,7 +310,14 @@ internal class ThinkStripFilter {
                     continue
                 }
                 if (open < 0) {
-                    out.append(rest)
+                    // Check for partial `<think>` / `</think>` prefix at chunk end.
+                    val holdLen = partialTagPrefixLen(lower)
+                    if (holdLen > 0) {
+                        out.append(rest.substring(0, rest.length - holdLen))
+                        pendingTail = rest.substring(rest.length - holdLen)
+                    } else {
+                        out.append(rest)
+                    }
                     return out.toString()
                 }
                 out.append(rest.substring(0, open))
@@ -309,6 +325,21 @@ internal class ThinkStripFilter {
                 inThought = true
             }
         }
+    }
+
+    fun flush(): String {
+        val tail = pendingTail
+        pendingTail = ""
+        return if (inThought) "" else tail
+    }
+
+    private fun partialTagPrefixLen(lower: String): Int {
+        val lastLt = lower.lastIndexOf('<')
+        if (lastLt < 0) return 0
+        val suffix = lower.substring(lastLt)
+        if (suffix.length < OPEN_TAG.length && OPEN_TAG.startsWith(suffix)) return suffix.length
+        if (suffix.length < CLOSE_TAG.length && CLOSE_TAG.startsWith(suffix)) return suffix.length
+        return 0
     }
 
     companion object {

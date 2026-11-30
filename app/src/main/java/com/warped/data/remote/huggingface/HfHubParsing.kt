@@ -21,6 +21,8 @@ import kotlinx.serialization.json.contentOrNull
 const val HF_BASE_URL = "https://huggingface.co"
 const val HF_SEARCH_LIMIT = 30
 const val LITERTLM_EXTENSION = ".litertlm"
+const val GGUF_EXTENSION = ".gguf"
+private val GGUF_SHARD_REGEX = Regex("""-\d{5}-of-\d{5}\.gguf$""", RegexOption.IGNORE_CASE)
 
 /** Gating mode of a repo: `gated` is `false`, `"auto"`, `"manual"` (or legacy `true`). */
 enum class HfGate { NONE, AUTO, MANUAL }
@@ -127,10 +129,37 @@ fun parseLitertlmFiles(body: String): List<HfModelFile> =
 fun isLitertlmPath(path: String): Boolean =
     path.isNotBlank() && !path.endsWith("/") && path.lowercase().endsWith(LITERTLM_EXTENSION)
 
+/** Single-file downloadable GGUF weights (excludes mmproj vision projectors and multi-part shards). */
+fun isGgufPath(path: String): Boolean {
+    if (path.isBlank() || path.endsWith("/")) return false
+    val low = path.lowercase()
+    if (!low.endsWith(GGUF_EXTENSION)) return false
+    if ("mmproj" in low) return false
+    if (GGUF_SHARD_REGEX.containsMatchIn(low)) return false
+    return true
+}
+
+fun isDownloadableModelPath(path: String): Boolean =
+    isLitertlmPath(path) || isGgufPath(path)
+
+/** Parses `/tree/main` keeping both `.litertlm` and single-file `.gguf` weights, smallest first. */
+fun parseDownloadableModelFiles(body: String): List<HfModelFile> =
+    hfJson.decodeFromString<List<HfTreeEntryDto>>(body)
+        .asSequence()
+        .filter { it.type == "file" && isDownloadableModelPath(it.path) }
+        .map { HfModelFile(path = it.path, sizeBytes = it.lfs?.size?.takeIf { s -> s > 0 } ?: it.size) }
+        .filter { it.sizeBytes > 0 }
+        .sortedBy { it.sizeBytes }
+        .toList()
+
 /** Query parameters for the search call (pure so the URL shape is tested). */
-fun hfSearchUrl(query: String): String {
+fun hfSearchUrl(query: String): String = hfSearchUrl(query, filter = "litert-lm")
+
+fun hfGgufSearchUrl(query: String): String = hfSearchUrl(query, filter = "gguf")
+
+private fun hfSearchUrl(query: String, filter: String): String {
     val q = query.trim()
-    val sb = StringBuilder("$HF_BASE_URL/api/models?filter=litert-lm&sort=downloads&direction=-1&limit=$HF_SEARCH_LIMIT")
+    val sb = StringBuilder("$HF_BASE_URL/api/models?filter=$filter&sort=downloads&direction=-1&limit=$HF_SEARCH_LIMIT")
     if (q.isNotEmpty()) sb.append("&search=").append(encodeQueryComponent(q))
     listOf("downloads", "likes", "gated", "lastModified", "tags", "cardData").forEach {
         sb.append("&expand%5B%5D=").append(it)

@@ -238,7 +238,7 @@ class ChatGroundingToggleTest {
     }
 
     @Test
-    fun `inherit with global on fetches and persists ok plus omitida details`() = runTest {
+    fun `pasted urls are never pre-fetched by VM - model decides via tools`() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val modelFile = File(tempDir, "tiny.litertlm").apply { writeText("fake") }
         val vm = buildViewModel(modelFile.absolutePath)
@@ -248,20 +248,13 @@ class ChatGroundingToggleTest {
         vm.sendMessage("mira https://a.example/uno y https://dead.example/x")
         advanceUntilIdle()
 
-        coVerify(exactly = 1) { multiUrlFetcher.fetchAll(any(), any(), any()) }
-        val sourcesSlot = slot<List<com.warped.domain.model.GroundedSource>>()
-        coVerify(exactly = 1) {
-            chatRepository.saveMessageWithSources(42L, any(), capture(sourcesSlot))
-        }
-        val sources = sourcesSlot.captured
-        assertThat(sources.map { it.url }).containsExactly(
-            "https://a.example/uno",
-            "https://dead.example/x",
-        ).inOrder()
-        assertThat(sources[0].status).isEqualTo(GroundedSourceStatus.OK)
-        assertThat(sources[0].extractedText).isEqualTo("Texto a.")
-        assertThat(sources[1].status).isEqualTo(GroundedSourceStatus.OMITIDA)
-        assertThat(sources[1].extractedText).isNull()
+        // Model-driven tooling: ChatViewModel never pre-fetches URLs behind the
+        // model's back; only tool-capable models call web_fetch themselves.
+        coVerify(exactly = 0) { multiUrlFetcher.fetchAll(any(), any(), any()) }
+        val requestSlot = slot<com.warped.domain.model.ChatRequest>()
+        coVerify(exactly = 1) { lastHelper.runInference(capture(requestSlot), any()) }
+        assertThat(requestSlot.captured.messages.last().content)
+            .isEqualTo("mira https://a.example/uno y https://dead.example/x")
     }
 
     @Test

@@ -104,6 +104,17 @@ private fun lookFor(id: String): TemplateLook = when (id) {
     "miniature" -> TemplateLook(Color(0xFFF3D9B1), Color(0xFFD9A869), Icons.Outlined.Chair, R.drawable.tpl_miniature)
     "clay" -> TemplateLook(Color(0xFFF7C6A3), Color(0xFFE08F5A), Icons.Outlined.EmojiEmotions, R.drawable.tpl_clay)
     "anime_scene" -> TemplateLook(Color(0xFFF6B7C4), Color(0xFFE07C93), Icons.Outlined.Face, R.drawable.tpl_anime_scene)
+    "cyberpunk" -> TemplateLook(Color(0xFF1F2A56), Color(0xFF8C2D7B), Icons.Outlined.PhotoCamera, R.drawable.tpl_cyberpunk)
+    "pixel_art" -> TemplateLook(Color(0xFF5FA8D3), Color(0xFF2D6A8E), Icons.Outlined.Landscape, R.drawable.tpl_pixel_art)
+    "papercraft" -> TemplateLook(Color(0xFF265C6B), Color(0xFFD98B4C), Icons.Outlined.Brush, R.drawable.tpl_papercraft)
+    "blueprint" -> TemplateLook(Color(0xFF1A4B8C), Color(0xFF0E2A52), Icons.Outlined.Chair)
+    "botanical" -> TemplateLook(Color(0xFF7CA07A), Color(0xFF476946), Icons.Outlined.LocalFlorist)
+    "comic_panel" -> TemplateLook(Color(0xFFE05A47), Color(0xFF9C2920), Icons.Filled.AutoAwesome)
+    "scifi_concept" -> TemplateLook(Color(0xFF2A3D66), Color(0xFF5C4B8A), Icons.Outlined.Landscape)
+    "food_photo" -> TemplateLook(Color(0xFFD98E4E), Color(0xFF9E5120), Icons.Outlined.PhotoCamera)
+    "minimal_wallpaper" -> TemplateLook(Color(0xFF3A4E7A), Color(0xFF1B243B), Icons.Filled.AutoAwesome)
+    "tattoo_emblem" -> TemplateLook(Color(0xFF4A4A4A), Color(0xFF1F1F1F), Icons.Outlined.Verified)
+    "stained_glass" -> TemplateLook(Color(0xFF2E6CA4), Color(0xFFB85C38), Icons.Outlined.Brush)
     else -> TemplateLook(Color(0xFFB9D9A9), Color(0xFF7FAE69), Icons.Outlined.Pets, R.drawable.tpl_creature)
 }
 
@@ -119,6 +130,10 @@ fun ImageTemplatesSheet(
     onFreePrompt: () -> Unit,
     onTryTemplate: (ImageTemplate) -> Unit,
     onPickPhoto: (template: ImageTemplate, fromCamera: Boolean) -> Unit = { _, _ -> },
+    quality: com.warped.data.local.imagegen.ImageQuality = com.warped.data.local.imagegen.ImageQuality.DEFAULT,
+    onQualityChange: ((com.warped.data.local.imagegen.ImageQuality) -> Unit)? = null,
+    aspectRatio: com.warped.data.local.imagegen.ImageAspectRatio = com.warped.data.local.imagegen.ImageAspectRatio.DEFAULT,
+    onAspectRatioChange: ((com.warped.data.local.imagegen.ImageAspectRatio) -> Unit)? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var selected by remember { mutableStateOf<ImageTemplate?>(null) }
@@ -129,6 +144,10 @@ fun ImageTemplatesSheet(
             } else {
                 TemplateDetail(
                     template,
+                    quality = quality,
+                    onQualityChange = onQualityChange,
+                    aspectRatio = aspectRatio,
+                    onAspectRatioChange = onAspectRatioChange,
                     onBack = { selected = null },
                     onTry = { onTryTemplate(template) },
                     onPickPhoto = { fromCamera -> onPickPhoto(template, fromCamera) },
@@ -209,6 +228,26 @@ private fun TemplateTile(template: ImageTemplate, onClick: () -> Unit) {
             .clickable(onClick = onClick)
     ) {
         TemplateArt(template, Modifier.fillMaxSize())
+        if (template.needsPhoto) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(10.dp)
+                    .clip(MaterialTheme.shapes.extraLarge)
+                    .background(Color.Black.copy(alpha = 0.52f))
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+            ) {
+                Icon(Icons.Outlined.PhotoCamera, null, tint = Color.White, modifier = Modifier.size(12.dp))
+                Text(
+                    stringResource(R.string.templates_badge_photo),
+                    color = Color.White,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+        }
         // Legibility scrim + label, bottom-left like the reference.
         Box(
             Modifier
@@ -228,7 +267,16 @@ private fun TemplateTile(template: ImageTemplate, onClick: () -> Unit) {
 }
 
 @Composable
-private fun TemplateDetail(template: ImageTemplate, onBack: () -> Unit, onTry: () -> Unit, onPickPhoto: (Boolean) -> Unit) {
+private fun TemplateDetail(
+    template: ImageTemplate,
+    quality: com.warped.data.local.imagegen.ImageQuality = com.warped.data.local.imagegen.ImageQuality.DEFAULT,
+    onQualityChange: ((com.warped.data.local.imagegen.ImageQuality) -> Unit)? = null,
+    aspectRatio: com.warped.data.local.imagegen.ImageAspectRatio = com.warped.data.local.imagegen.ImageAspectRatio.DEFAULT,
+    onAspectRatioChange: ((com.warped.data.local.imagegen.ImageAspectRatio) -> Unit)? = null,
+    onBack: () -> Unit,
+    onTry: () -> Unit,
+    onPickPhoto: (Boolean) -> Unit,
+) {
     Column(Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
         Box {
             TemplateArt(template, Modifier.fillMaxWidth().aspectRatio(1.2f))
@@ -253,7 +301,44 @@ private fun TemplateDetail(template: ImageTemplate, onBack: () -> Unit, onTry: (
             textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp)
         )
-        Spacer(Modifier.height(24.dp))
+        if (onQualityChange != null) {
+            Spacer(Modifier.height(16.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
+            ) {
+                com.warped.data.local.imagegen.ImageQuality.entries.forEach { q ->
+                    val labelRes = when (q) {
+                        com.warped.data.local.imagegen.ImageQuality.FAST -> R.string.imagine_quality_fast
+                        com.warped.data.local.imagegen.ImageQuality.BALANCED -> R.string.imagine_quality_balanced
+                        com.warped.data.local.imagegen.ImageQuality.HIGH -> R.string.imagine_quality_high
+                    }
+                    androidx.compose.material3.FilterChip(
+                        selected = quality == q,
+                        onClick = { onQualityChange(q) },
+                        label = { Text(stringResource(labelRes), style = MaterialTheme.typography.labelMedium) },
+                    )
+                }
+            }
+        }
+        if (onAspectRatioChange != null && !template.needsPhoto) {
+            Spacer(Modifier.height(8.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
+            ) {
+                com.warped.data.local.imagegen.ImageAspectRatio.entries.forEach { ratio ->
+                    androidx.compose.material3.FilterChip(
+                        selected = aspectRatio == ratio,
+                        onClick = { onAspectRatioChange(ratio) },
+                        label = { Text(ratio.shortLabel, style = MaterialTheme.typography.labelMedium) },
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(20.dp))
         if (template.needsPhoto) {
             // Photo templates restyle the user's own picture (img2img).
             Button(onClick = { onPickPhoto(false) }, modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp).height(52.dp)) {

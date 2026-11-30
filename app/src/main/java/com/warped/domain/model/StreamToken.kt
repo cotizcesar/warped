@@ -48,6 +48,7 @@ sealed interface StreamToken {
         val errorReason: String? = null,
         val sources: List<GroundedSource> = emptyList(),
         val images: List<String> = emptyList(),
+        val record: ToolCallRecord? = null,
     ) : StreamToken
 
     /**

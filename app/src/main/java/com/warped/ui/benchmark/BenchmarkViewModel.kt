@@ -45,9 +45,10 @@ class BenchmarkViewModel @Inject constructor(
         workInfosFlow,
     ) { models, selected, config, results, workInfos ->
         val running = workInfos.any { it.state == WorkInfo.State.RUNNING || it.state == WorkInfo.State.ENQUEUED }
+        val validSelected = selected?.takeIf { sel -> models.any { it.id == sel.id } } ?: models.firstOrNull()
         BenchmarkUiState(
             downloadedModels = models,
-            selectedModel = selected ?: models.firstOrNull(),
+            selectedModel = validSelected,
             config = config,
             results = results,
             isRunning = running,
@@ -95,7 +96,7 @@ class BenchmarkViewModel @Inject constructor(
     }
 
     fun start() {
-        val m = _selected.value ?: return
+        val m = uiState.value.selectedModel ?: _selected.value ?: return
         scheduler.enqueue(m.filePath, m.name, _config.value)
     }
 }

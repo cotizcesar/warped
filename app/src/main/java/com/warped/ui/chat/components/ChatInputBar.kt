@@ -11,9 +11,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
@@ -140,6 +142,13 @@ fun ChatInputBar(
     // could diverge, never re-shows).
     showVoiceCoachmark: Boolean = false,
     onCoachmarkDismiss: () -> Unit = {},
+    // Unified in-chat image generation: adapts placeholder, send icon, and "+" menu.
+    imageMode: Boolean = false,
+    onCreateImage: (() -> Unit)? = null,
+    // Unified hands-free live voice mode right in the primary action slot (ChatGPT / Gemini Live style).
+    handsFree: Boolean = false,
+    canHandsFree: Boolean = false,
+    onHandsFreeClick: (() -> Unit)? = null,
 ) {
     // Single gate for the entire bar: generating, no model, or loading.
     val inputLocked = isGenerating || !canSend || isLoadingModel
@@ -166,7 +175,7 @@ fun ChatInputBar(
                     modifier = Modifier.fillMaxWidth().padding(10.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(attachedImages.size) { i ->
+                    items(attachedImages.size, key = { "${it}_${attachedImages[it]}" }) { i ->
                         Box(modifier = Modifier.size(72.dp)) {
                             // Coil (memory+disk cached, auto-downsampled) replaces the
                             // previous unbounded BitmapFactory.decodeStream — Play
@@ -297,31 +306,33 @@ fun ChatInputBar(
                 // pending stamp survives until the commit, then adopts.
                 lastAdoptedGeneration = textGeneration
                 fieldValue = if (text.isEmpty()) {
-                    // Send/clear: drop the composition too, so the IME restarts
-                    // instead of committing its composing word back in.
                     clearedFieldValue()
-                } else if (inputFocused) {
+                } else if (inputFocused && !isListening) {
                     val kept = fieldValue.selection
+                    val delta = text.length - fieldValue.text.length
+                    // When external text grew (e.g. voice dictation commit), advance cursor to end
+                    // of inserted text so consecutive utterances append in order instead of prepending.
+                    val newPos = if (delta > 0 && kept.collapsed) {
+                        (kept.start + delta).coerceIn(0, text.length)
+                    } else {
+                        kept.start.coerceIn(0, text.length)
+                    }
+                    val newEnd = if (delta > 0 && kept.collapsed) newPos else kept.end.coerceIn(0, text.length)
                     fieldValue.copy(
                         text = text,
-                        selection = TextRange(
-                            kept.start.coerceIn(0, text.length),
-                            kept.end.coerceIn(0, text.length),
-                        ),
+                        selection = TextRange(newPos, newEnd),
                     )
                 } else {
                     TextFieldValue(text, TextRange(text.length))
                 }
                 onCursorChange(fieldValue.selection.start)
             }
-            // End padding reserving the overlaid right cluster (mic /
-            // voice / send widths + breathing room). Function of model,
-            // loading, and content state only — never of layout — so no
-            // feedback loop is possible.
-            val micVisible = speechAvailable && !isGenerating && !isLoadingModel
-            val voiceVisible = micVisible && !isVoiceRecording && voiceGate == GateState.Allowed
-            val sendVisible = (text.isNotBlank() || attachedImages.isNotEmpty() || attachedDocName != null || hasVoiceClip) && canSend && !isLoadingModel
-            val rightClusterDp = ((if (micVisible) 40 else 0) + (if (voiceVisible) 40 else 0) + (if (sendVisible) 40 else 0) + 4).dp
+            val hasContent = text.isNotBlank() || attachedImages.isNotEmpty() || attachedDocName != null || hasVoiceClip
+            val micVisible = speechAvailable && !isGenerating && !isLoadingModel && !handsFree && !inputLocked
+            val sendVisible = hasContent && canSend && !isLoadingModel
+            val handsFreeSlotVisible = !isGenerating && !sendVisible && canHandsFree && onHandsFreeClick != null && !isLoadingModel
+            val primarySlotVisible = isGenerating || sendVisible || handsFreeSlotVisible
+            val rightClusterDp = ((if (micVisible) 44 else 0) + (if (primarySlotVisible) 44 else 0) + 6).dp
             val focusRequester = remember { FocusRequester() }
             // Line-count mirror at exactly the compact field width (same
             // 48dp start + rightCluster end padding the field uses when
@@ -355,12 +366,25 @@ fun ChatInputBar(
             @Composable
             fun AttachGroup() {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    val showPhotosItem = modelHasVision
-                    if (showPhotosItem) {
+                    val showPhotosItem = modelHasVision || imageMode
+                    val showVoiceNote = !isVoiceRecording && voiceGate == GateState.Allowed && !imageMode && !inputLocked
+                    val showMenu = showPhotosItem || onCreateImage != null || showVoiceNote
+                    if (showMenu) {
                         AttachMenuButton(
-                            enabled = !inputLocked,
+                            enabled = !isGenerating && !isLoadingModel,
+                            canAttachMedia = !inputLocked,
+                            showPhotos = showPhotosItem,
+                            showFiles = !imageMode && !inputLocked,
+                            imageMode = imageMode,
                             onPickPhotos = onAddImage,
                             onPickFiles = onAttachDocument,
+                            onCreateImage = onCreateImage,
+                            onRecordVoiceNote = if (showVoiceNote) {
+                                {
+                                    if (showVoiceCoachmark) onCoachmarkDismiss()
+                                    onVoiceClick()
+                                }
+                            } else null,
                         )
                     } else {
                         // Files-only: direct attach, no menu detour.
@@ -393,6 +417,19 @@ fun ChatInputBar(
                 }
             }
 
+            val latestText by rememberUpdatedState(text)
+            val latestCanSend by rememberUpdatedState(canSend)
+            val latestIsGenerating by rememberUpdatedState(isGenerating)
+            val latestIsLoadingModel by rememberUpdatedState(isLoadingModel)
+            val latestInputLocked by rememberUpdatedState(inputLocked)
+            val latestAttachedImages by rememberUpdatedState(attachedImages)
+            val latestAttachedDocName by rememberUpdatedState(attachedDocName)
+            val latestHasVoiceClip by rememberUpdatedState(hasVoiceClip)
+            val latestOnSend by rememberUpdatedState(onSend)
+            val latestOnTextChange by rememberUpdatedState(onTextChange)
+            val latestOnCursorChange by rememberUpdatedState(onCursorChange)
+            val latestImageMode by rememberUpdatedState(imageMode)
+
             @Composable
             fun InputField(mod: Modifier) {
                 // BasicTextField (not OutlinedTextField): M3's outlined
@@ -411,28 +448,19 @@ fun ChatInputBar(
                     if (shouldSendOnNewline(fieldValue.text, next.text, next.composition != null)) {
                         val stripped = next.text.dropLast(1)
                         fieldValue = next.copy(text = stripped)
-                        if (stripped != text) onTextChange(stripped)
-                        val hasContent = stripped.isNotBlank() || attachedImages.isNotEmpty() || attachedDocName != null || hasVoiceClip
-                        if (canSend && !isGenerating && !isLoadingModel && hasContent) {
-                            onSend()
+                        if (stripped != latestText) latestOnTextChange(stripped)
+                        val hasContent = stripped.isNotBlank() || latestAttachedImages.isNotEmpty() || latestAttachedDocName != null || latestHasVoiceClip
+                        if (latestCanSend && !latestIsGenerating && !latestIsLoadingModel && hasContent) {
+                            latestOnSend()
                         }
                     } else if (next.text.isEmpty()) {
-                        // Clearing the field honors the IME session: when
-                        // the IME still owns an active composition the
-                        // empty state is accepted as-is — nuking the
-                        // session provokes a repair-resend of the last
-                        // char (stuck-letter, 2026-10-04). A
-                        // composition-free empty takes the clean reset
-                        // (user report 2026-10-03: deleting down to empty
-                        // kept resurrecting the last character and the
-                        // placeholder never came back).
                         fieldValue = if (next.composition == null) clearedFieldValue() else next
-                        if (text.isNotEmpty()) onTextChange("")
-                        onCursorChange(0)
+                        if (latestText.isNotEmpty()) latestOnTextChange("")
+                        latestOnCursorChange(0)
                     } else {
                         fieldValue = next
-                        if (next.text != text) onTextChange(next.text)
-                        onCursorChange(next.selection.start)
+                        if (next.text != latestText) latestOnTextChange(next.text)
+                        latestOnCursorChange(next.selection.start)
                     }
                 },
                 modifier = mod
@@ -440,16 +468,13 @@ fun ChatInputBar(
                     .padding(vertical = 10.dp)
                     .onFocusChanged { inputFocused = it.isFocused }
                     .onKeyEvent { event ->
-                        // KeyDown only: without the type check both press
-                        // and release would send (the release no-ops on
-                        // cleared text, but say what you mean).
-                        val hasContent = text.isNotBlank() || attachedImages.isNotEmpty() || attachedDocName != null || hasVoiceClip
-                        if (event.type == KeyEventType.KeyDown && event.key == Key.Enter && canSend && !isGenerating && !isLoadingModel && hasContent) {
-                            onSend()
+                        val hasContent = latestText.isNotBlank() || latestAttachedImages.isNotEmpty() || latestAttachedDocName != null || latestHasVoiceClip
+                        if (event.type == KeyEventType.KeyDown && event.key == Key.Enter && latestCanSend && !latestIsGenerating && !latestIsLoadingModel && hasContent) {
+                            latestOnSend()
                             true
                         } else false
                     },
-                enabled = !inputLocked,
+                enabled = !latestInputLocked,
                 maxLines = 4,
                 textStyle = MaterialTheme.typography.bodyLarge.copy(
                     color = MaterialTheme.colorScheme.onSurface
@@ -457,17 +482,19 @@ fun ChatInputBar(
                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                 keyboardActions = KeyboardActions(onSend = {
-                    val hasContent = text.isNotBlank() || attachedImages.isNotEmpty() || attachedDocName != null || hasVoiceClip
-                    if (canSend && !isGenerating && !isLoadingModel && hasContent) onSend()
+                    val hasContent = latestText.isNotBlank() || latestAttachedImages.isNotEmpty() || latestAttachedDocName != null || latestHasVoiceClip
+                    if (latestCanSend && !latestIsGenerating && !latestIsLoadingModel && hasContent) latestOnSend()
                 }),
                 decorationBox = { innerTextField ->
                     Box {
-                        // Rendered text (fieldValue), not the VM prop: the
-                        // prop lags a frame behind while typing and the
-                        // placeholder would bleed through over live text.
                         if (fieldValue.text.isEmpty()) {
+                            val placeholderRes = when {
+                                latestImageMode && latestAttachedImages.isNotEmpty() -> R.string.image_mode_photo_placeholder
+                                latestImageMode -> R.string.image_mode_placeholder
+                                else -> R.string.type_message
+                            }
                             Text(
-                                stringResource(R.string.type_message),
+                                stringResource(placeholderRes),
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -480,21 +507,9 @@ fun ChatInputBar(
 
             @Composable
             fun MicButton() {
-                // Phase 65 (VOICE-01/03): dictation mic, immediately left of
-                // the send/stop slot. Hidden without a recognizer
-                // (speechAvailable), while generating, and while a model
-                // loads (inputLocked) so no two stop icons ever appear
-                // together and nothing is tappable mid-load.
-                if (speechAvailable && !isGenerating && !isLoadingModel) {
-                    // Phase 65 UI-review: localized stateDescription so
-                    // TalkBack announces the listening state beyond the
-                    // content-description swap (which is not reliably
-                    // re-announced on a stable node). Cleared when idle.
+                if (micVisible) {
                     val listeningState = stringResource(R.string.voice_listening_state)
                     IconButton(
-                        // Phase 69 Plan 03 (VMSG-03): a dictation tap is a
-                        // first interaction — it dismisses the voice
-                        // coachmark too (whichever comes first).
                         onClick = {
                             if (showVoiceCoachmark) onCoachmarkDismiss()
                             onMicClick()
@@ -503,103 +518,75 @@ fun ChatInputBar(
                             if (isListening) stateDescription = listeningState
                         },
                         colors = IconButtonDefaults.iconButtonColors(
-                            containerColor = if (isListening) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f) else Color.Transparent
+                            containerColor = if (isListening) MaterialTheme.colorScheme.primary.copy(alpha = 0.25f) else Color.Transparent
                         )
                     ) {
                         if (isListening) {
                             Icon(Icons.Filled.Stop, stringResource(R.string.cd_stop_listening),
-                                tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(24.dp))
+                                tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
                         } else {
-                            Icon(painterResource(id = R.drawable.speech_to_text_24), stringResource(R.string.cd_dictate),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(24.dp))
+                            Icon(painterResource(id = R.drawable.mic_24), stringResource(R.string.cd_dictate),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(22.dp))
                         }
                     }
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(4.dp))
                 }
             }
 
             @Composable
             fun VoiceButton() {
-                // Phase 67 voice-send button beside the dictation mic, same
-                // visibility conditions. Waveform glyph (GraphicEq family),
-                // never a mic. Hidden while recording — the recording row
-                // owns stop/cancel. Gated configs (text-only model, remote
-                // endpoint) render NOTHING — no button, no hint. The
-                // send-path VM guards still block gated sends (draft kept +
-                // explainer).
-                if (speechAvailable && !isGenerating && !isLoadingModel && !isVoiceRecording) {
-                    // Adopt the pre-existing dead onAudioRecordingChanged
-                    // channel: it now fires with the live recording flag so
-                    // the screen-level isRecording state stays real.
-                    LaunchedEffect(isVoiceRecording) {
-                        onAudioRecordingChanged?.invoke(isVoiceRecording)
-                    }
-                    if (voiceGate == GateState.Allowed) {
-                        // Phase 69 Plan 03 (VMSG-03): first-use coachmark
-                        // anchored to the enabled voice button. The M3
-                        // PlainTooltip (Compose BOM, zero new deps) shows
-                        // once while showVoiceCoachmark; outside taps
-                        // dismiss via onDismissRequest, voice taps via the
-                        // wrapped onClick below — whichever first.
-                        val voiceTooltipState = rememberTooltipState(isPersistent = true)
-                        LaunchedEffect(showVoiceCoachmark, voiceGate) {
-                            if (showVoiceCoachmark && voiceGate == GateState.Allowed) voiceTooltipState.show()
-                            else voiceTooltipState.dismiss()
-                        }
-                        TooltipBox(
-                            positionProvider = TooltipDefaults.rememberTooltipPositionProvider(),
-                            tooltip = {
-                                PlainTooltip {
-                                    Text(
-                                        stringResource(R.string.voice_msg_coachmark),
-                                        style = MaterialTheme.typography.labelLarge,
-                                    )
-                                }
-                            },
-                            state = voiceTooltipState,
-                            onDismissRequest = { if (showVoiceCoachmark) onCoachmarkDismiss() },
-                        ) {
-                            IconButton(
-                                onClick = {
-                                    if (showVoiceCoachmark) onCoachmarkDismiss()
-                                    onVoiceClick()
-                                },
-                            modifier = Modifier.size(40.dp),
-                            colors = IconButtonDefaults.iconButtonColors(
-                                containerColor = if (isVoiceRecording) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f) else Color.Transparent
-                            )
-                        ) {
-                            Icon(painterResource(id = R.drawable.mic_24), stringResource(R.string.voice_msg_record),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(24.dp))
-                        }
-                        }
-                    }
-                    Spacer(Modifier.width(8.dp))
+                // Keep audio-recording flag synchronized while voice notes moved into the "+" sheet.
+                LaunchedEffect(isVoiceRecording) {
+                    onAudioRecordingChanged?.invoke(isVoiceRecording)
                 }
             }
 
             @Composable
             fun SendSlot() {
-                // Send/stop slot: stop while generating; up-arrow send
-                // ONLY with content (text, images, document, or voice
-                // draft) — empty input shows no send affordance at all.
                 if (isGenerating) {
-                    IconButton(onClick = onStop, modifier = Modifier.size(40.dp)) {
-                        Icon(Icons.Filled.Stop, stringResource(R.string.cd_stop), tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(24.dp))
+                    IconButton(
+                        onClick = onStop,
+                        modifier = Modifier.size(40.dp),
+                        colors = IconButtonDefaults.iconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                        )
+                    ) {
+                        Icon(Icons.Filled.Stop, stringResource(R.string.cd_stop), modifier = Modifier.size(20.dp))
                     }
-                } else {
-                    val hasContent = text.isNotBlank() || attachedImages.isNotEmpty() || attachedDocName != null || hasVoiceClip
-                    if (hasContent && canSend && !isLoadingModel) {
-                        IconButton(
-                            onClick = onSend,
-                            modifier = Modifier.size(40.dp),
-                            colors = IconButtonDefaults.iconButtonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary
-                            )
-                        ) {
-                            Icon(Icons.Filled.ArrowUpward, stringResource(R.string.cd_send), modifier = Modifier.size(24.dp))
-                        }
+                } else if (sendVisible) {
+                    IconButton(
+                        onClick = onSend,
+                        modifier = Modifier.size(40.dp),
+                        colors = IconButtonDefaults.iconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        )
+                    ) {
+                        Icon(
+                            if (imageMode) Icons.Filled.AutoAwesome else Icons.Filled.ArrowUpward,
+                            stringResource(if (imageMode) R.string.imagine_generate else R.string.cd_send),
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                } else if (handsFreeSlotVisible) {
+                    IconButton(
+                        onClick = { onHandsFreeClick.invoke() },
+                        modifier = Modifier.size(40.dp),
+                        colors = IconButtonDefaults.iconButtonColors(
+                            containerColor = if (handsFree) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.surfaceContainerHighest,
+                            contentColor = if (handsFree) MaterialTheme.colorScheme.onPrimary
+                            else MaterialTheme.colorScheme.onSurface,
+                        )
+                    ) {
+                        Icon(
+                            Icons.Filled.GraphicEq,
+                            contentDescription = stringResource(
+                                if (handsFree) R.string.cd_live_expand else R.string.cd_hands_free_start
+                            ),
+                            modifier = Modifier.size(21.dp),
+                        )
                     }
                 }
             }
@@ -768,8 +755,14 @@ fun ChatInputBar(
 @Composable
 private fun AttachMenuButton(
     enabled: Boolean,
+    canAttachMedia: Boolean = enabled,
+    showPhotos: Boolean = true,
+    showFiles: Boolean = true,
+    imageMode: Boolean = false,
     onPickPhotos: () -> Unit,
     onPickFiles: () -> Unit,
+    onCreateImage: (() -> Unit)? = null,
+    onRecordVoiceNote: (() -> Unit)? = null,
 ) {
     var expanded by remember { mutableStateOf(false) }
     val density = LocalDensity.current
@@ -803,24 +796,83 @@ private fun AttachMenuButton(
                     shadowElevation = 8.dp,
                 ) {
                     Column(modifier = Modifier.padding(vertical = 8.dp)) {
-                        AttachMenuRow(
-                            icon = painterResource(id = R.drawable.add_photo_alternate_24),
-                            label = stringResource(R.string.attach_menu_photos),
-                            description = stringResource(R.string.attach_menu_photos_desc),
-                            onClick = {
-                                expanded = false
-                                onPickPhotos()
-                            },
-                        )
-                        AttachMenuRow(
-                            icon = painterResource(id = R.drawable.post_add_24),
-                            label = stringResource(R.string.attach_menu_files),
-                            description = stringResource(R.string.attach_menu_files_desc),
-                            onClick = {
-                                expanded = false
-                                onPickFiles()
-                            },
-                        )
+                        if (showPhotos && canAttachMedia) {
+                            AttachMenuRow(
+                                icon = painterResource(id = R.drawable.add_photo_alternate_24),
+                                label = stringResource(R.string.attach_menu_photos),
+                                description = stringResource(
+                                    if (imageMode) R.string.attach_menu_photo_restyle_desc
+                                    else R.string.attach_menu_photos_desc
+                                ),
+                                onClick = {
+                                    expanded = false
+                                    onPickPhotos()
+                                },
+                            )
+                        }
+                        if (showFiles) {
+                            AttachMenuRow(
+                                icon = painterResource(id = R.drawable.post_add_24),
+                                label = stringResource(R.string.attach_menu_files),
+                                description = stringResource(R.string.attach_menu_files_desc),
+                                onClick = {
+                                    expanded = false
+                                    onPickFiles()
+                                },
+                            )
+                        }
+                        if (onRecordVoiceNote != null) {
+                            AttachMenuRow(
+                                icon = painterResource(id = R.drawable.mic_24),
+                                label = stringResource(R.string.attach_menu_voice_note),
+                                description = stringResource(R.string.attach_menu_voice_note_desc),
+                                onClick = {
+                                    expanded = false
+                                    onRecordVoiceNote()
+                                },
+                            )
+                        }
+                        if (onCreateImage != null) {
+                            DropdownMenuItem(
+                                text = {
+                                    Column {
+                                        Text(
+                                            stringResource(R.string.attach_menu_create_image),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                        Text(
+                                            stringResource(R.string.attach_menu_create_image_desc),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                },
+                                leadingIcon = {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .background(
+                                                MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
+                                                CircleShape,
+                                            ),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.AutoAwesome,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(22.dp),
+                                        )
+                                    }
+                                },
+                                onClick = {
+                                    expanded = false
+                                    onCreateImage()
+                                },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            )
+                        }
                     }
                 }
             }

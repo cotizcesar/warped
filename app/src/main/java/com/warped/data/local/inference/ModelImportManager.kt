@@ -23,8 +23,8 @@ import java.time.Instant
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/** Model containers the LiteRT-LM engine can mount (see LiteRTLmProvider). */
-val IMPORTABLE_MODEL_EXTENSIONS: Set<String> = setOf("litertlm", "task")
+/** Model containers Warped's hybrid local runtime can mount (LiteRT-LM + llama.cpp GGUF). */
+val IMPORTABLE_MODEL_EXTENSIONS: Set<String> = setOf("litertlm", "task", "gguf")
 
 /** Suffix of the in-flight copy; renamed to the final name only on success. */
 const val IMPORT_TEMP_SUFFIX = ".importing"
@@ -70,6 +70,13 @@ fun sanitizeImportFileName(raw: String?): String? {
 
 fun hasImportableExtension(fileName: String): Boolean =
     fileName.substringAfterLast('.', missingDelimiterValue = "").lowercase() in IMPORTABLE_MODEL_EXTENSIONS
+
+private val GGUF_QUANT_REGEX = Regex(
+    """(?i)(UD-)?((?:I?Q\d_[A-Z0-9_]+)|(?:F16|BF16|F32))(?=\.gguf$)"""
+)
+
+fun extractGgufQuantization(fileName: String): String =
+    GGUF_QUANT_REGEX.find(fileName)?.value?.uppercase() ?: "GGUF"
 
 /** Bytes that must be free before copying a [sizeBytes] file. */
 fun requiredFreeBytes(sizeBytes: Long): Long =
@@ -180,14 +187,15 @@ class ModelImportManager @Inject constructor(
             tempFile = null
 
             val catalogEntry = allowlistRepository.findByModelFile(fileName)
+            val isGguf = fileName.endsWith(".gguf", ignoreCase = true)
             val localModel = LocalModel(
                 name = catalogEntry?.displayName ?: prettyModelName(fileName),
                 filePath = destFile.absolutePath,
                 sizeBytes = destFile.length(),
-                quantization = "N/A",
+                quantization = if (isGguf) extractGgufQuantization(fileName) else "N/A",
                 parameterCount = "Unknown",
-                architecture = "LiteRT-LM",
-                modelFormat = "LITERTLM",
+                architecture = if (isGguf) "llama.cpp" else "LiteRT-LM",
+                modelFormat = if (isGguf) "GGUF" else "LITERTLM",
                 importedAt = Instant.now()
             )
             val id = try {

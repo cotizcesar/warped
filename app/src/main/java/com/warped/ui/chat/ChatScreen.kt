@@ -27,21 +27,38 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.material.icons.filled.AddComment
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Lightbulb
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.filled.RecordVoiceOver
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.automirrored.filled.Notes
 import androidx.compose.material.icons.filled.Circle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -99,6 +116,7 @@ import com.warped.ui.theme.WarpedTheme
 private enum class PendingVoiceRequest {
     DICTATION,
     VOICE,
+    LIVE_VOICE,
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -112,7 +130,8 @@ fun ChatScreen(
     onNavigateToHelp: () -> Unit = {},
     onOpenImagine: () -> Unit = {},
     conversationId: Long = 0L,
-    newChat: Boolean = false
+    newChat: Boolean = false,
+    preserveSelection: Boolean = false,
 ) {
     // 48-01 (PERF-14): each region collects ONLY its sub-state flow — never
     // the monolith. Streaming tokens recompose the list; keystrokes recompose
@@ -120,6 +139,16 @@ fun ChatScreen(
     val systemPrompt by viewModel.systemPrompt.collectAsStateWithLifecycle()
     var showSystemPromptDialog by remember { mutableStateOf(false) }
     var showParamsDialog by remember { mutableStateOf(false) }
+    var showChatOptionsSheet by remember { mutableStateOf(false) }
+    var showImageDownloadSheet by remember { mutableStateOf(false) }
+    var pendingImageActionTemplates by remember { mutableStateOf(false) }
+    var showInChatSearch by remember { mutableStateOf(false) }
+    var inChatQuery by remember { mutableStateOf("") }
+    var inChatMatchCursor by remember { mutableIntStateOf(0) }
+    BackHandler(enabled = showInChatSearch) {
+        showInChatSearch = false
+        inChatQuery = ""
+    }
     val thermalLevel by viewModel.thermalLevel.collectAsStateWithLifecycle()
     var reportingMessage by remember { mutableStateOf<com.warped.domain.model.ChatMessage?>(null) }
     val savedPersonas by viewModel.savedPersonas.collectAsStateWithLifecycle()
@@ -161,6 +190,11 @@ fun ChatScreen(
     val playingMessageId by viewModel.playingMessageId.collectAsStateWithLifecycle()
     val isHistoryPlaying by viewModel.isHistoryPlaying.collectAsStateWithLifecycle()
     val historyPositionMs by viewModel.historyPositionMs.collectAsStateWithLifecycle()
+    val pendingToolConfirmation by viewModel.pendingToolConfirmation.collectAsStateWithLifecycle()
+    DisposableEffect(viewModel) {
+        viewModel.setToolConfirmationUiAttached(true)
+        onDispose { viewModel.setToolConfirmationUiAttached(false) }
+    }
     // 48-01 (PERF-15): keyed LazyColumn state. isAtBottom follows 48-UI-SPEC
     // §3 ("last item visible and within 48dp of the end").
     val listState = rememberLazyListState()
@@ -227,17 +261,21 @@ fun ChatScreen(
     // under it; arriving restores the target's stash (or clears to fresh).
     // The dispose closure holds the leaving chat's values — never the
     // arriving chat's — so nothing is lost or leaked across chats.
+    val latestInputText by rememberUpdatedState(input.inputText)
+    val latestAttachedImages by rememberUpdatedState(attachedImages)
+    val latestAudioBytes by rememberUpdatedState(audioBytes)
+    val latestTranscriptConvId by rememberUpdatedState(transcript.conversationId)
     DisposableEffect(conversationId) {
         onDispose {
-            lastLeftText = input.inputText
-            lastLeftImages = attachedImages
-            lastLeftAudio = audioBytes
+            lastLeftText = latestInputText
+            lastLeftImages = latestAttachedImages
+            lastLeftAudio = latestAudioBytes
             hasLeftChat = true
             viewModel.stashComposerDraft(
-                transcript.conversationId,
-                input.inputText,
-                attachedImages,
-                audioBytes,
+                latestTranscriptConvId,
+                latestInputText,
+                latestAttachedImages,
+                latestAudioBytes,
             )
         }
     }
@@ -277,15 +315,18 @@ fun ChatScreen(
         if (conversationId == 0L) {
             snapToBottomOnNextContent = true
             if (newChat) {
-                viewModel.newConversation()
-                // 2026-10-04: a fresh chat starts model-less — open the
-                // existing picker right away so the pick is one tap.
-                // Dismissing without picking leaves the input locked
-                // (No model selected) until the user picks from the bar.
-                showModelPicker = true
+                viewModel.newConversation(preserveSelection = true)
+                viewModel.ensureDefaultModelSelected()
             } else {
                 viewModel.loadLastConversation()
             }
+        }
+    }
+    // Auto-select the first available local/remote model on empty chat so
+    // the user is never blocked by an empty "Select a model" gate.
+    LaunchedEffect(connection.localModels, connection.endpoints, transcript.conversationId, transcript.messages.size) {
+        if (transcript.messages.isEmpty()) {
+            viewModel.ensureDefaultModelSelected()
         }
     }
     // Phase 68: screen Context hoisted for the lifecycle observer (the
@@ -293,15 +334,14 @@ fun ChatScreen(
     val context = LocalContext.current
     DisposableEffect(Unit) {
         onDispose {
-            // Phase 65 (VOICE-03): stop dictation when leaving the screen so
-            // the recognizer never outlives the UI (destroy itself happens
-            // in ChatViewModel.onCleared).
-            viewModel.stopDictation()
-            // Phase 68 (VMSG-02 + Plan 03): stop draft AND history playback
-            // on chat exit — the player never leaks past the screen
-            // (destroy itself happens in ChatViewModel.onCleared).
-            viewModel.stopPlayback()
-            viewModel.unloadLocalModels()
+            // Skip teardown on configuration changes (rotation) so active
+            // dictation/playback survive; never unload local models here
+            // (EngineManager owns idle/trim-memory unloading).
+            val isConfigChange = (context as? android.app.Activity)?.isChangingConfigurations == true
+            if (!isConfigChange) {
+                viewModel.endLiveVoice()
+                viewModel.stopPlayback()
+            }
         }
     }
     // Phase 54 (RETRY-01): resume-only connectivity refresh flips the
@@ -323,14 +363,11 @@ fun ChatScreen(
             // Rotation is a config change, not a pause, so VM-owned state
             // survives it.
             if (event == Lifecycle.Event.ON_PAUSE) {
+                val isConfigChange = (context as? android.app.Activity)?.isChangingConfigurations == true
+                if (!isConfigChange) {
+                    viewModel.pauseLiveVoiceIfActive()
+                }
                 viewModel.autoStopVoiceRecording(announceCap = false)
-                // Phase 68 (VMSG-02 + Plan 03, WR-06): pause draft AND history
-                // playback on every pause — rotation (config change) AND
-                // plain backgrounding both keep bubble state (selection +
-                // position) for one-tap resume, per CONTEXT. The player is
-                // VM-owned (no Activity handle), so the paused handle
-                // survives recreation; the draft file stays on disk either
-                // way. Chat exit still stops via stopPlayback (DisposableEffect).
                 viewModel.pauseVoiceDraft()
                 viewModel.pauseHistoryVoice()
             }
@@ -425,22 +462,26 @@ fun ChatScreen(
     val imagePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetMultipleContents()
     ) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        val allowedMimes = setOf("image/png", "image/jpeg", "image/jpg", "image/webp", "image/heic", "image/heif")
         val supported = mutableListOf<Uri>()
         val rejected = mutableListOf<String>()
         for (uri in uris) {
             val mime = context.contentResolver.getType(uri)?.lowercase() ?: ""
-            if (mime == "image/png" || mime == "image/jpeg" || mime == "image/jpg") {
+            if (mime in allowedMimes) {
                 supported.add(uri)
             } else {
                 rejected.add(mime.ifBlank { "unknown" })
             }
         }
-        attachedImages = supported
+        if (supported.isNotEmpty()) {
+            attachedImages = (attachedImages + supported).distinct()
+        }
         if (rejected.isNotEmpty()) {
             val names = rejected.joinToString(", ") { it.substringAfterLast("/") }
             scope.launch {
                 snackbarHostState.showSnackbar(
-                    "Unsupported format: $names — only PNG and JPEG are allowed",
+                    "Unsupported format: $names — PNG, JPEG, WebP, and HEIC are supported",
                     duration = SnackbarDuration.Short
                 )
             }
@@ -473,6 +514,7 @@ fun ChatScreen(
             when (request) {
                 PendingVoiceRequest.DICTATION -> viewModel.startDictation()
                 PendingVoiceRequest.VOICE -> viewModel.startVoiceRecording()
+                PendingVoiceRequest.LIVE_VOICE -> if (!viewModel.handsFree.value) viewModel.toggleHandsFree()
                 null -> Unit
             }
         } else {
@@ -522,11 +564,90 @@ fun ChatScreen(
     }
 
     val handsFree by viewModel.handsFree.collectAsStateWithLifecycle()
+    val liveVoicePaused by viewModel.liveVoicePaused.collectAsStateWithLifecycle()
+    val liveVoiceRms by viewModel.liveVoiceRms.collectAsStateWithLifecycle()
+    val livePartialText by viewModel.livePartialText.collectAsStateWithLifecycle()
+    val liveSpeechRate by viewModel.liveSpeechRate.collectAsStateWithLifecycle()
+    var liveVoiceMinimized by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(handsFree) {
+        if (handsFree) liveVoiceMinimized = false
+    }
     val imageMode by viewModel.images.mode.collectAsStateWithLifecycle()
+    val imageQuality by viewModel.imageQuality.collectAsStateWithLifecycle()
+    val imageAspectRatio by viewModel.imageAspectRatio.collectAsStateWithLifecycle()
+    val voiceQuality by viewModel.voiceQuality.collectAsStateWithLifecycle()
+    val musicQuality by viewModel.musicQuality.collectAsStateWithLifecycle()
     val wizardState by viewModel.images.wizard.state.collectAsStateWithLifecycle()
     var showTemplates by remember { mutableStateOf(false) }
-    // "Create an image": templates when the model is ready, else the download screen.
-    val onCreateImage = { if (viewModel.images.modelInstalled()) showTemplates = true else onOpenImagine() }
+
+    val creativeAudioMode by viewModel.creativeAudio.activeMode.collectAsStateWithLifecycle()
+    val creativeAudioProgress by viewModel.creativeAudio.progress.collectAsStateWithLifecycle()
+    val creativeAudioWizardState by viewModel.creativeAudio.wizard.state.collectAsStateWithLifecycle()
+    val selectedVoiceStyle by viewModel.creativeAudio.selectedVoiceStyle.collectAsStateWithLifecycle()
+    val selectedVoiceSpeed by viewModel.creativeAudio.selectedVoiceSpeed.collectAsStateWithLifecycle()
+    val selectedMusicDuration by viewModel.creativeAudio.selectedMusicDurationSec.collectAsStateWithLifecycle()
+    var showVoiceTemplates by remember { mutableStateOf(false) }
+    var showMusicTemplates by remember { mutableStateOf(false) }
+
+    // "Create an image": templates when the model is ready, else inline download sheet right in chat.
+    val onCreateImage = {
+        if (viewModel.images.modelInstalled()) {
+            showTemplates = true
+        } else {
+            pendingImageActionTemplates = true
+            showImageDownloadSheet = true
+        }
+    }
+    val onToggleImageMode = {
+        if (imageMode) {
+            viewModel.images.toggleMode()
+        } else if (viewModel.images.modelInstalled()) {
+            viewModel.creativeAudio.clearMode()
+            viewModel.images.toggleMode()
+        } else {
+            pendingImageActionTemplates = false
+            showImageDownloadSheet = true
+        }
+        Unit
+    }
+    val onToggleVoiceMode = {
+        if (creativeAudioMode == com.warped.ui.chat.creative.CreativeAudioKind.VOICE) {
+            viewModel.creativeAudio.clearMode()
+        } else if (viewModel.creativeAudio.isVoiceModelInstalled()) {
+            if (imageMode) viewModel.images.toggleMode()
+            viewModel.creativeAudio.toggleMode(com.warped.ui.chat.creative.CreativeAudioKind.VOICE)
+        } else {
+            onNavigateToSelector()
+        }
+        Unit
+    }
+    val onOpenVoiceTemplates = {
+        if (viewModel.creativeAudio.isVoiceModelInstalled()) {
+            showVoiceTemplates = true
+        } else {
+            onNavigateToSelector()
+        }
+        Unit
+    }
+    val onToggleMusicMode = {
+        if (creativeAudioMode == com.warped.ui.chat.creative.CreativeAudioKind.MUSIC) {
+            viewModel.creativeAudio.clearMode()
+        } else if (viewModel.creativeAudio.isMusicModelInstalled()) {
+            if (imageMode) viewModel.images.toggleMode()
+            viewModel.creativeAudio.toggleMode(com.warped.ui.chat.creative.CreativeAudioKind.MUSIC)
+        } else {
+            onNavigateToSelector()
+        }
+        Unit
+    }
+    val onOpenMusicTemplates = {
+        if (viewModel.creativeAudio.isMusicModelInstalled()) {
+            showMusicTemplates = true
+        } else {
+            onNavigateToSelector()
+        }
+        Unit
+    }
     // Photo templates: pick or shoot a photo, then restyle it in this chat.
     var pendingPhotoTemplate by remember { mutableStateOf<com.warped.data.local.imagegen.ImageTemplate?>(null) }
     val photoContext = LocalContext.current
@@ -554,6 +675,10 @@ fun ChatScreen(
     ) { ok -> onPhotoChosen(if (ok) cameraUri else null) }
     if (showTemplates) {
         com.warped.ui.chat.imagegen.ImageTemplatesSheet(
+            quality = imageQuality,
+            onQualityChange = { viewModel.setImageQuality(it) },
+            aspectRatio = imageAspectRatio,
+            onAspectRatioChange = { viewModel.setImageAspectRatio(it) },
             onPickPhoto = { t, fromCamera ->
                 showTemplates = false
                 pendingPhotoTemplate = t
@@ -580,14 +705,67 @@ fun ChatScreen(
             },
         )
     }
+    if (showVoiceTemplates) {
+        com.warped.ui.chat.creative.VoiceTemplatesSheet(
+            selectedStyleId = selectedVoiceStyle,
+            selectedSpeed = selectedVoiceSpeed,
+            voiceQuality = voiceQuality,
+            onStyleChange = { viewModel.creativeAudio.setVoiceStyle(it) },
+            onSpeedChange = { viewModel.creativeAudio.setVoiceSpeed(it) },
+            onQualityChange = { viewModel.setVoiceQuality(it) },
+            onDismiss = { showVoiceTemplates = false },
+            onFreeScript = {
+                showVoiceTemplates = false
+                if (imageMode) viewModel.images.toggleMode()
+                if (creativeAudioMode != com.warped.ui.chat.creative.CreativeAudioKind.VOICE) {
+                    viewModel.creativeAudio.toggleMode(com.warped.ui.chat.creative.CreativeAudioKind.VOICE)
+                }
+            },
+            onTryTemplate = { t ->
+                showVoiceTemplates = false
+                viewModel.creativeAudio.wizard.startVoice(t)
+            },
+            onManageModels = {
+                showVoiceTemplates = false
+                onNavigateToSelector()
+            },
+        )
+    }
+    if (showMusicTemplates) {
+        com.warped.ui.chat.creative.MusicTemplatesSheet(
+            durationSec = selectedMusicDuration,
+            musicQuality = musicQuality,
+            onDurationChange = { viewModel.creativeAudio.setMusicDurationSec(it) },
+            onQualityChange = { viewModel.setMusicQuality(it) },
+            onDismiss = { showMusicTemplates = false },
+            onFreePrompt = {
+                showMusicTemplates = false
+                if (imageMode) viewModel.images.toggleMode()
+                if (creativeAudioMode != com.warped.ui.chat.creative.CreativeAudioKind.MUSIC) {
+                    viewModel.creativeAudio.toggleMode(com.warped.ui.chat.creative.CreativeAudioKind.MUSIC)
+                }
+            },
+            onTryTemplate = { t ->
+                showMusicTemplates = false
+                viewModel.creativeAudio.wizard.startMusic(t)
+            },
+            onManageModels = {
+                showMusicTemplates = false
+                onNavigateToSelector()
+            },
+        )
+    }
     val onHandsFreeClick = {
         if (handsFree || ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
         ) {
-            viewModel.toggleHandsFree()
+            if (handsFree && liveVoiceMinimized) {
+                liveVoiceMinimized = false
+            } else {
+                viewModel.toggleHandsFree()
+            }
         } else {
-            // Same permission path as dictation; the user taps again once granted.
-            pendingVoiceRequestName = PendingVoiceRequest.DICTATION.name
+            pendingVoiceRequestName = PendingVoiceRequest.LIVE_VOICE.name
             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
@@ -659,7 +837,13 @@ fun ChatScreen(
         }
     }
 
-    val selectedModelName = run {
+    val selectedModelName = remember(
+        connection.selectedLocalModelId,
+        connection.selectedRemoteModelId,
+        connection.selectedRemoteProvider,
+        connection.localModels,
+        connection.endpoints,
+    ) {
         val effectiveModelId = connection.selectedLocalModelId ?: connection.selectedRemoteModelId
         val effectiveProvider = if (connection.selectedLocalModelId != null) ProviderType.LITE_RT_LM
             else connection.selectedRemoteProvider
@@ -722,7 +906,9 @@ fun ChatScreen(
     val isEmpty = transcript.messages.isEmpty()
         && transcript.streamingContent.isEmpty()
         && transcript.streamingReasoning.isEmpty()
-    val showPill = !isEmpty && !isAtBottom && hasNewContentBelow
+    val showScrollButton = !isEmpty && !isAtBottom
+    val clipboardManager = LocalClipboardManager.current
+    val exportedCopiedMsg = stringResource(R.string.chat_exported_copied)
 
     Scaffold(
         modifier = Modifier.imePadding(),
@@ -744,29 +930,94 @@ fun ChatScreen(
             // a single streaming character arrives).
             // 48-01: derived over the two collected sub-states (combine-level,
             // low-frequency) — never the monolith.
-            val trafficLight by remember(transcript, connection) {
-                derivedStateOf { trafficLightState(transcript, connection) }
+            val trafficLight = remember(
+                transcript.isStreaming,
+                transcript.error,
+                connection.selectedLocalModelId,
+                connection.selectedRemoteModelId,
+                connection.selectedRemoteProvider,
+                connection.memoryWarningModel,
+                connection.isLoadingModel,
+                connection.connectionStatus,
+                connection.isLocalModelLoaded,
+            ) {
+                trafficLightState(transcript, connection)
             }
             InlineModelSelectorBar(
                 selectedModelName = selectedModelName,
                 isLocal = connection.selectedLocalModelId != null,
                 isLoading = connection.isLoadingModel,
-                loadingModelName = connection.loadingModelName,
                 trafficLight = trafficLight,
                 onClick = {
                     showModelPicker = true
                     viewModel.fetchAllEndpointModels()
                 },
                 onOpenDrawer = onOpenDrawer,
-                thinkingEnabled = input.enableThinking,
-                supportsThinking = input.supportsThinking,
-                onToggleThinking = { viewModel.toggleThinking() },
-                hasSystemPrompt = systemPrompt != null,
-                onEditSystemPrompt = { showSystemPromptDialog = true },
-                onEditParameters = if (selectedModelName != null) {
-                    { showParamsDialog = true }
-                } else null,
+                showNewChat = !isEmpty,
+                onNewChat = {
+                    viewModel.newConversation(preserveSelection = true)
+                    viewModel.ensureDefaultModelSelected()
+                },
+                hasActiveOptions = systemPrompt != null || (input.supportsThinking && input.enableThinking),
+                onOpenOptions = { showChatOptionsSheet = true },
             )
+            if (showChatOptionsSheet) {
+                ChatOptionsSheet(
+                    selectedModelName = selectedModelName,
+                    systemPrompt = systemPrompt,
+                    supportsThinking = input.supportsThinking,
+                    thinkingEnabled = input.enableThinking,
+                    hasMessages = !isEmpty,
+                    hasSavedConversation = transcript.conversationId != null,
+                    onDismiss = { showChatOptionsSheet = false },
+                    onEditSystemPrompt = {
+                        showChatOptionsSheet = false
+                        showSystemPromptDialog = true
+                    },
+                    onToggleThinking = { viewModel.toggleThinking() },
+                    onEditParameters = {
+                        showChatOptionsSheet = false
+                        showParamsDialog = true
+                    },
+                    onSearchInChat = {
+                        showChatOptionsSheet = false
+                        showInChatSearch = true
+                    },
+                    onCopyExport = {
+                        val md = viewModel.exportConversationMarkdown()
+                        if (md.isNotEmpty()) {
+                            clipboardManager.setText(AnnotatedString(md))
+                            Toast.makeText(context, exportedCopiedMsg, Toast.LENGTH_SHORT).show()
+                        }
+                        showChatOptionsSheet = false
+                    },
+                    onShareExport = {
+                        val md = viewModel.exportConversationMarkdown()
+                        if (md.isNotEmpty()) {
+                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, md)
+                            }
+                            context.startActivity(Intent.createChooser(sendIntent, null))
+                        }
+                        showChatOptionsSheet = false
+                    },
+                    onDeleteConversation = {
+                        showChatOptionsSheet = false
+                        viewModel.deleteCurrentConversation()
+                    },
+                )
+            }
+            if (showImageDownloadSheet) {
+                ImageModelDownloadSheet(
+                    onDismiss = { showImageDownloadSheet = false },
+                    onReady = {
+                        showImageDownloadSheet = false
+                        if (pendingImageActionTemplates) showTemplates = true
+                        else if (!imageMode) viewModel.images.toggleMode()
+                    },
+                )
+            }
             reportingMessage?.let { reported ->
                 ReportContentDialog(
                     onDismiss = { reportingMessage = null },
@@ -801,55 +1052,138 @@ fun ChatScreen(
                 )
             }
 
+            if (showInChatSearch && !isEmpty) {
+                val matchIndices = remember(inChatQuery, transcript.messages) {
+                    val q = inChatQuery.trim()
+                    if (q.isEmpty()) emptyList()
+                    else transcript.messages.mapIndexedNotNull { idx, msg ->
+                        if (msg.content.contains(q, ignoreCase = true)) idx else null
+                    }
+                }
+                LaunchedEffect(matchIndices) {
+                    inChatMatchCursor = if (matchIndices.isNotEmpty()) matchIndices.lastIndex else 0
+                    matchIndices.lastOrNull()?.let { listState.animateScrollToItem(it) }
+                }
+                InChatSearchBar(
+                    query = inChatQuery,
+                    onQueryChange = { inChatQuery = it },
+                    matchCount = matchIndices.size,
+                    currentMatch = if (matchIndices.isEmpty()) 0 else inChatMatchCursor + 1,
+                    onPrev = {
+                        if (matchIndices.isNotEmpty()) {
+                            inChatMatchCursor = if (inChatMatchCursor <= 0) matchIndices.lastIndex else inChatMatchCursor - 1
+                            scope.launch { listState.animateScrollToItem(matchIndices[inChatMatchCursor]) }
+                        }
+                    },
+                    onNext = {
+                        if (matchIndices.isNotEmpty()) {
+                            inChatMatchCursor = (inChatMatchCursor + 1) % matchIndices.size
+                            scope.launch { listState.animateScrollToItem(matchIndices[inChatMatchCursor]) }
+                        }
+                    },
+                    onClose = {
+                        showInChatSearch = false
+                        inChatQuery = ""
+                    },
+                )
+            }
+
             Box(modifier = Modifier.weight(1f)) {
                 if (isEmpty) {
-                    // Empty state, truly centered — the bar is in-flow
-                    // below, nothing floats over this Box.
+                    val codeStarterPrompt = stringResource(R.string.starter_code_prompt)
+                    val brainstormStarterPrompt = stringResource(R.string.starter_brainstorm_prompt)
+                    val imeClosed = androidx.compose.foundation.layout.WindowInsets.ime.getBottom(
+                        androidx.compose.ui.platform.LocalDensity.current
+                    ) == 0
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .fillMaxWidth(),
+                            .padding(horizontal = 20.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
                             Image(
                                 painter = painterResource(id = com.warped.R.drawable.logo),
                                 contentDescription = stringResource(R.string.cd_logo),
-                                modifier = Modifier.size(128.dp)
+                                modifier = Modifier.size(72.dp)
                             )
-                            Spacer(Modifier.height(24.dp))
+                            Spacer(Modifier.height(16.dp))
                             Text(
-                                stringResource(R.string.empty_state_message),
+                                text = stringResource(R.string.empty_greeting),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = when {
+                                    selectedModelName != null && connection.selectedLocalModelId != null ->
+                                        "$selectedModelName · ${stringResource(R.string.empty_subtitle_model)}"
+                                    selectedModelName != null ->
+                                        "$selectedModelName · ${stringResource(R.string.empty_subtitle_remote)}"
+                                    else -> stringResource(R.string.empty_state_message)
+                                },
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.titleMedium
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
-                        }
-                        // Starter suggestions (ChatGPT-style), pinned to the bottom;
-                        // hidden while typing so they never overlap the keyboard.
-                        if (input.inputText.isEmpty() && wizardState == null &&
-                            androidx.compose.foundation.layout.WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) == 0
-                        ) Column(
-                            modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp)
-                        ) {
-                            if (viewModel.images.supported) {
-                                SuggestionRow(
-                                    icon = Icons.Outlined.Image,
-                                    text = stringResource(R.string.suggest_create_image),
-                                    onClick = onCreateImage,
-                                )
+                            if (input.inputText.isEmpty() && wizardState == null && imeClosed) {
+                                Spacer(Modifier.height(28.dp))
+                                val canVoiceStarter = speechAvailable &&
+                                    (connection.selectedLocalModelId != null || connection.selectedRemoteModelId != null || viewModel.images.modelInstalled())
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        if (viewModel.images.supported) {
+                                            StarterActionCard(
+                                                icon = Icons.Outlined.Image,
+                                                title = stringResource(R.string.starter_image_title),
+                                                subtitle = stringResource(R.string.starter_image_sub),
+                                                onClick = onCreateImage,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                        }
+                                        if (canVoiceStarter) {
+                                            StarterActionCard(
+                                                icon = Icons.Filled.RecordVoiceOver,
+                                                title = stringResource(R.string.starter_voice_title),
+                                                subtitle = stringResource(R.string.starter_voice_sub),
+                                                onClick = { if (!handsFree) onHandsFreeClick() },
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                        }
+                                    }
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        StarterActionCard(
+                                            icon = Icons.Filled.Code,
+                                            title = stringResource(R.string.starter_code_title),
+                                            subtitle = stringResource(R.string.starter_code_sub),
+                                            onClick = { viewModel.updateInput(codeStarterPrompt) },
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        StarterActionCard(
+                                            icon = Icons.Filled.Lightbulb,
+                                            title = stringResource(R.string.starter_brainstorm_title),
+                                            subtitle = stringResource(R.string.starter_brainstorm_sub),
+                                            onClick = { viewModel.updateInput(brainstormStarterPrompt) },
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                }
                             }
-                            if (speechAvailable && (connection.selectedLocalModelId != null || connection.selectedRemoteModelId != null)) {
-                                SuggestionRow(
-                                    icon = Icons.Filled.RecordVoiceOver,
-                                    text = stringResource(R.string.suggest_talk),
-                                    onClick = { if (!handsFree) onHandsFreeClick() },
-                                )
-                            }
-                            SuggestionRow(
-                                icon = Icons.AutoMirrored.Filled.Notes,
-                                text = stringResource(R.string.suggest_instructions),
-                                onClick = { showSystemPromptDialog = true },
-                            )
                         }
                     }
                 } else {
@@ -904,6 +1238,17 @@ fun ChatScreen(
                                     onReport = if (message.role == Role.ASSISTANT) {
                                         { reportingMessage = message }
                                     } else null,
+                                    onRemixImage = if (viewModel.images.supported && !input.isGenerating) {
+                                        { uri ->
+                                            if (viewModel.images.modelInstalled()) {
+                                                attachedImages = listOf(uri)
+                                                if (!imageMode) viewModel.images.toggleMode()
+                                            } else {
+                                                pendingImageActionTemplates = false
+                                                showImageDownloadSheet = true
+                                            }
+                                        }
+                                    } else null,
                                 )
                             }
                             if (showStreamingBubble) {
@@ -913,11 +1258,18 @@ fun ChatScreen(
                                             progress = imageProgress!!,
                                             onStop = { viewModel.stopGeneration() },
                                         )
-                                    } else                                     MessageBubble(
+                                    } else if (creativeAudioProgress != null) {
+                                        com.warped.ui.chat.creative.CreativeAudioProgressCard(
+                                            progress = creativeAudioProgress!!,
+                                            onCancel = { viewModel.stopGeneration() },
+                                        )
+                                    } else MessageBubble(
                                         message = com.warped.domain.model.ChatMessage(
+                                            id = ChatListKeys.STREAMING,
                                             role = Role.ASSISTANT,
                                             content = transcript.streamingContent,
-                                            reasoning = transcript.streamingReasoning.ifEmpty { null }
+                                            reasoning = transcript.streamingReasoning.ifEmpty { null },
+                                            createdAt = java.time.Instant.EPOCH,
                                         ),
                                         isStreaming = true,
                                         codeTheme = connection.codeTheme,
@@ -944,7 +1296,8 @@ fun ChatScreen(
                         // 48-01 (48-UI-SPEC §2): Jump-to-latest pill — the only new
                         // composable. Renders above the fades, never dimmed.
                         JumpToLatestPillOverlay(
-                            visible = showPill,
+                            visible = showScrollButton,
+                            hasNewContent = hasNewContentBelow,
                             onClick = {
                                 snapToBottomOnNextContent = false
                                 hasNewContentBelow = false
@@ -1010,24 +1363,87 @@ fun ChatScreen(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp)
                         )
                     }
-                    // Mode chips (hands-free, image generation) — ChatGPT-style
-                    // tools right above the composer.
-                    val canHandsFree = speechAvailable &&
-                        (connection.selectedLocalModelId != null || connection.selectedRemoteModelId != null)
+                    // Unified mode chips (image generation, templates, quality, hands-free)
+                    // directly above the composer — usable on any turn in the same chat.
+                    val hasChatModel = connection.selectedLocalModelId != null || connection.selectedRemoteModelId != null
+                    val canImageGen = viewModel.images.supported
+                    val canHandsFree = speechAvailable && (hasChatModel || imageMode)
                     wizardState?.let { ws ->
                         com.warped.ui.chat.imagegen.ImageWizardCard(ws, viewModel.images.wizard)
                     }
-                    if (wizardState == null && (canHandsFree || imageMode)) {
+                    creativeAudioWizardState?.let { aws ->
+                        com.warped.ui.chat.creative.CreativeAudioWizardCard(aws, viewModel.creativeAudio.wizard)
+                    }
+                    // Quick slash commands popover (ChatGPT / Claude style) when typing "/"
+                    val slashMatches = remember(input.inputText, canImageGen, canHandsFree, isEmpty) {
+                        SlashCommands.match(
+                            input = input.inputText,
+                            imageSupported = canImageGen,
+                            voiceSupported = canHandsFree,
+                            hasMessages = !isEmpty,
+                        )
+                    }
+                    if (slashMatches.isNotEmpty() && wizardState == null && creativeAudioWizardState == null && !input.isGenerating) {
+                        SlashCommandPalette(
+                            commands = slashMatches,
+                            onSelect = { cmd ->
+                                viewModel.clearInput()
+                                when (cmd.id) {
+                                    SlashCommandId.IMAGE -> if (!imageMode) onToggleImageMode()
+                                    SlashCommandId.TEMPLATES -> onCreateImage()
+                                    SlashCommandId.SPEAK -> onOpenVoiceTemplates()
+                                    SlashCommandId.MUSIC -> onOpenMusicTemplates()
+                                    SlashCommandId.VOICE -> if (!handsFree) onHandsFreeClick()
+                                    SlashCommandId.INSTRUCTIONS -> showSystemPromptDialog = true
+                                    SlashCommandId.NEW_CHAT -> {
+                                        viewModel.newConversation(preserveSelection = true)
+                                        viewModel.ensureDefaultModelSelected()
+                                    }
+                                    SlashCommandId.EXPORT -> {
+                                        val md = viewModel.exportConversationMarkdown()
+                                        if (md.isNotEmpty()) {
+                                            clipboardManager.setText(AnnotatedString(md))
+                                            Toast.makeText(context, exportedCopiedMsg, Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                }
+                            },
+                        )
+                    }
+                    val livePhase = remember(liveVoicePaused, input.isGenerating, imageProgress, speakingMessageId, isListening) {
+                        com.warped.ui.chat.voice.resolveLiveVoicePhase(
+                            isPaused = liveVoicePaused,
+                            isGenerating = input.isGenerating,
+                            isCreatingImage = imageProgress != null,
+                            isSpeaking = speakingMessageId != null,
+                            isListening = isListening,
+                        )
+                    }
+                    val liveCaptionUser = livePartialText.ifBlank { if (isListening) input.inputText else "" }
+                    if (handsFree && liveVoiceMinimized) {
+                        com.warped.ui.chat.voice.LiveVoiceMiniBar(
+                            phase = livePhase,
+                            isCreatingImage = imageProgress != null,
+                            rmsLevel = liveVoiceRms,
+                            liveUserText = liveCaptionUser,
+                            onExpand = { liveVoiceMinimized = false },
+                            onTogglePause = { viewModel.toggleLiveVoicePause() },
+                            onInterrupt = { viewModel.interruptLiveVoice() },
+                            onEndSession = { viewModel.toggleHandsFree() },
+                        )
+                    }
+                    if (wizardState == null && creativeAudioWizardState == null && !(handsFree && liveVoiceMinimized)) {
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.padding(horizontal = 16.dp)
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 16.dp)
                         ) {
-                            // Image mode is entered from "Create an image" only; while
-                            // it is on, this chip shows it and its × leaves it.
-                            if (imageMode) {
+                            if (imageMode && canImageGen) {
                                 androidx.compose.material3.InputChip(
                                     selected = true,
-                                    onClick = { viewModel.images.toggleMode() },
+                                    onClick = onToggleImageMode,
                                     label = { Text(stringResource(R.string.image_mode)) },
                                     leadingIcon = {
                                         Icon(Icons.Outlined.Image, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -1036,23 +1452,119 @@ fun ChatScreen(
                                         Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.cd_close), modifier = Modifier.size(18.dp))
                                     },
                                 )
-                            }
-                            if (canHandsFree) {
-                                androidx.compose.material3.FilterChip(
-                                    selected = handsFree,
-                                    onClick = onHandsFreeClick,
-                                    label = {
-                                        Text(
-                                            stringResource(
-                                                if (handsFree && isListening) R.string.hands_free_listening
-                                                else R.string.hands_free
-                                            )
-                                        )
+                                androidx.compose.material3.AssistChip(
+                                    onClick = onCreateImage,
+                                    label = { Text(stringResource(R.string.image_mode_templates_chip)) },
+                                    leadingIcon = {
+                                        Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
                                     },
+                                )
+                                val qualityLabel = when (imageQuality) {
+                                    com.warped.data.local.imagegen.ImageQuality.FAST ->
+                                        "${stringResource(R.string.imagine_quality_fast)} · 1×"
+                                    com.warped.data.local.imagegen.ImageQuality.BALANCED ->
+                                        "${stringResource(R.string.imagine_quality_balanced)} · 2×"
+                                    com.warped.data.local.imagegen.ImageQuality.HIGH ->
+                                        "${stringResource(R.string.imagine_quality_high)} · 4×"
+                                }
+                                androidx.compose.material3.AssistChip(
+                                    onClick = { viewModel.cycleImageQuality() },
+                                    label = { Text(qualityLabel) },
+                                    leadingIcon = {
+                                        Icon(Icons.Filled.Tune, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    },
+                                )
+                                androidx.compose.material3.AssistChip(
+                                    onClick = { viewModel.cycleImageAspectRatio() },
+                                    label = { Text(imageAspectRatio.shortLabel) },
+                                )
+                            } else if (creativeAudioMode == com.warped.ui.chat.creative.CreativeAudioKind.VOICE) {
+                                androidx.compose.material3.InputChip(
+                                    selected = true,
+                                    onClick = onToggleVoiceMode,
+                                    label = { Text("${stringResource(R.string.creative_chip_voice)} · $selectedVoiceStyle") },
                                     leadingIcon = {
                                         Icon(Icons.Filled.RecordVoiceOver, contentDescription = null, modifier = Modifier.size(18.dp))
                                     },
+                                    trailingIcon = {
+                                        Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.cd_close), modifier = Modifier.size(18.dp))
+                                    },
                                 )
+                                androidx.compose.material3.AssistChip(
+                                    onClick = onOpenVoiceTemplates,
+                                    label = { Text(stringResource(R.string.image_mode_templates_chip)) },
+                                    leadingIcon = {
+                                        Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    },
+                                )
+                                androidx.compose.material3.AssistChip(
+                                    onClick = { viewModel.cycleVoiceQuality() },
+                                    label = { Text("${voiceQuality.label.get()} · ${voiceQuality.supertonicSteps}×") },
+                                    leadingIcon = {
+                                        Icon(Icons.Filled.Tune, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    },
+                                )
+                            } else if (creativeAudioMode == com.warped.ui.chat.creative.CreativeAudioKind.MUSIC) {
+                                androidx.compose.material3.InputChip(
+                                    selected = true,
+                                    onClick = onToggleMusicMode,
+                                    label = { Text(stringResource(R.string.creative_chip_music)) },
+                                    leadingIcon = {
+                                        Icon(Icons.Filled.MusicNote, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    },
+                                    trailingIcon = {
+                                        Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.cd_close), modifier = Modifier.size(18.dp))
+                                    },
+                                )
+                                androidx.compose.material3.AssistChip(
+                                    onClick = onOpenMusicTemplates,
+                                    label = { Text(stringResource(R.string.image_mode_templates_chip)) },
+                                    leadingIcon = {
+                                        Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    },
+                                )
+                                androidx.compose.material3.AssistChip(
+                                    onClick = { viewModel.cycleMusicQuality() },
+                                    label = { Text(musicQuality.label.get()) },
+                                    leadingIcon = {
+                                        Icon(Icons.Filled.Tune, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    },
+                                )
+                                androidx.compose.material3.AssistChip(
+                                    onClick = { viewModel.creativeAudio.cycleMusicDuration() },
+                                    label = { Text("${selectedMusicDuration}s") },
+                                )
+                            } else {
+                                if (canImageGen) {
+                                    androidx.compose.material3.FilterChip(
+                                        selected = false,
+                                        onClick = onToggleImageMode,
+                                        label = { Text(stringResource(R.string.image_mode)) },
+                                        leadingIcon = {
+                                            Icon(Icons.Outlined.Image, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        },
+                                    )
+                                }
+                                if (viewModel.creativeAudio.voiceAvailable) {
+                                    androidx.compose.material3.FilterChip(
+                                        selected = false,
+                                        onClick = onOpenVoiceTemplates,
+                                        label = { Text(stringResource(R.string.creative_chip_voice)) },
+                                        leadingIcon = {
+                                            Icon(Icons.Filled.RecordVoiceOver, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        },
+                                    )
+                                }
+                                if (viewModel.creativeAudio.musicAvailable) {
+                                    androidx.compose.material3.FilterChip(
+                                        selected = false,
+                                        onClick = onOpenMusicTemplates,
+                                        label = { Text(stringResource(R.string.creative_chip_music)) },
+                                        leadingIcon = {
+                                            Icon(Icons.Filled.MusicNote, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
@@ -1062,6 +1574,111 @@ fun ChatScreen(
                             contextSize = connection.generationParameters.contextSize,
                             maxTokens = connection.generationParameters.maxTokens,
                         )
+                    }
+                    // Subtle model tool-capability pill: clearly communicates when the
+                    // active model can call tools vs when it runs pure text-only weights.
+                    if (hasChatModel) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Surface(
+                                color = if (connection.activeModelSupportsTools) {
+                                    MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f)
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Build,
+                                        contentDescription = null,
+                                        tint = if (connection.activeModelSupportsTools) {
+                                            MaterialTheme.colorScheme.onTertiaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.size(12.dp),
+                                    )
+                                    Text(
+                                        text = if (connection.activeModelSupportsTools) {
+                                            "Tools activos"
+                                        } else {
+                                            "Sin soporte de tools en este modelo"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (connection.activeModelSupportsTools) {
+                                            MaterialTheme.colorScheme.onTertiaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    // Inline user confirmation card ("Ask before running") for ACTION tools
+                    pendingToolConfirmation?.let { pending ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            shape = RoundedCornerShape(14.dp),
+                            tonalElevation = 2.dp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Build,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(
+                                        text = "¿Permitir acción: ${pending.toolName}?",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    )
+                                }
+                                if (pending.argumentsSummary.isNotBlank()) {
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        text = pending.argumentsSummary,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
+                                        maxLines = 3,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { viewModel.respondToToolConfirmation(pending.id, false) },
+                                    ) {
+                                        Text("Rechazar")
+                                    }
+                                    Button(
+                                        onClick = { viewModel.respondToToolConfirmation(pending.id, true) },
+                                    ) {
+                                        Text("Permitir")
+                                    }
+                                }
+                            }
+                        }
                     }
                     com.warped.ui.library.LibraryChatToggle() // Library RAG toggle (hidden while the library is empty)
                     // Phase 68 (VMSG-02): the draft card sends voice + caption
@@ -1091,8 +1708,18 @@ fun ChatScreen(
                     text = input.inputText,
                     textGeneration = input.inputTextGeneration,
                     isGenerating = input.isGenerating,
-                    // Image mode needs no chat model.
-                    canSend = imageMode || (connection.selectedLocalModelId ?: connection.selectedRemoteModelId) != null,
+                    // Creative modes or explicit /imagine, /speak, /music slash commands need no chat LLM.
+                    canSend = imageMode || creativeAudioMode != null ||
+                        hasChatModel ||
+                        (viewModel.images.modelInstalled() &&
+                            (input.inputText.trim().startsWith("/imagine ", ignoreCase = true) ||
+                                input.inputText.trim().startsWith("/imagen ", ignoreCase = true))) ||
+                        (viewModel.creativeAudio.isVoiceModelInstalled() &&
+                            (input.inputText.trim().startsWith("/speak ", ignoreCase = true) ||
+                                input.inputText.trim().startsWith("/voz ", ignoreCase = true))) ||
+                        (viewModel.creativeAudio.isMusicModelInstalled() &&
+                            (input.inputText.trim().startsWith("/music ", ignoreCase = true) ||
+                                input.inputText.trim().startsWith("/musica ", ignoreCase = true))),
                     onTextChange = { viewModel.updateInput(it) },
                     onSend = onSendMessage,
                     onStop = { viewModel.stopGeneration() },
@@ -1148,6 +1775,11 @@ fun ChatScreen(
                     attachedDocSize = readyDoc?.let { formatDocumentSize(it.sizeBytes) },
                     attachedDocTruncatedAt = readyDoc?.truncatedAt,
                     onRemoveDocument = { viewModel.clearDocument() },
+                    imageMode = imageMode,
+                    onCreateImage = if (viewModel.images.supported) onCreateImage else null,
+                    handsFree = handsFree,
+                    canHandsFree = canHandsFree,
+                    onHandsFreeClick = onHandsFreeClick,
                 )
             }
 
@@ -1278,6 +1910,70 @@ fun ChatScreen(
             }
         }
 
+        // Auto-minimize Live Voice whenever an ACTION tool needs explicit user confirmation,
+        // so the confirmation card is never obscured behind the full-screen overlay.
+        LaunchedEffect(pendingToolConfirmation) {
+            if (pendingToolConfirmation != null && handsFree && !liveVoiceMinimized) {
+                liveVoiceMinimized = true
+            }
+        }
+        // Full-screen immersive Live Voice overlay (ChatGPT Voice / Gemini Live / Claude Voice)
+        if (handsFree && !liveVoiceMinimized) {
+            val livePhase = remember(liveVoicePaused, input.isGenerating, imageProgress, speakingMessageId, isListening) {
+                com.warped.ui.chat.voice.resolveLiveVoicePhase(
+                    isPaused = liveVoicePaused,
+                    isGenerating = input.isGenerating,
+                    isCreatingImage = imageProgress != null,
+                    isSpeaking = speakingMessageId != null,
+                    isListening = isListening,
+                )
+            }
+            val lastAssistant = transcript.messages.lastOrNull { it.role == Role.ASSISTANT }
+            val liveAssistantCaption = when {
+                transcript.streamingContent.isNotBlank() -> transcript.streamingContent
+                lastAssistant != null -> com.warped.ui.chat.components.splitGeneratedImageCaption(lastAssistant.content).first
+                else -> ""
+            }
+            val liveErrorMessage = connection.modelLoadError?.let { ErrorLocalizer.localized(it) }
+                ?: when (val err = transcript.error) {
+                    is ChatError.Network -> ErrorLocalizer.localized(err.message)
+                    is ChatError.Server -> ErrorLocalizer.localized(err.message)
+                    is ChatError.Auth -> ErrorLocalizer.localized(err.message)
+                    is ChatError.NoModelSelected -> stringResource(R.string.no_model_selected)
+                    is ChatError.DownloadModelFirst -> stringResource(R.string.download_model_first)
+                    is ChatError.ConnectionLost -> stringResource(R.string.connection_lost)
+                    is ChatError.ModelUnavailable -> stringResource(R.string.error_model_unavailable)
+                    is ChatError.Unknown -> ErrorLocalizer.localized(err.message)
+                    null -> null
+                }
+            com.warped.ui.chat.voice.LiveVoiceFullScreen(
+                modelName = selectedModelName,
+                phase = livePhase,
+                isCreatingImage = imageProgress != null,
+                rmsLevel = liveVoiceRms,
+                speechRate = liveSpeechRate,
+                liveUserText = livePartialText.ifBlank { if (isListening) input.inputText else "" },
+                liveAssistantText = liveAssistantCaption,
+                lastTurnHasImage = lastAssistant?.imageUris?.isNotEmpty() == true && transcript.streamingContent.isBlank(),
+                errorMessage = liveErrorMessage,
+                onDismissError = {
+                    viewModel.clearModelLoadError()
+                    viewModel.clearError()
+                },
+                onPickModel = {
+                    liveVoiceMinimized = true
+                    showModelPicker = true
+                    viewModel.fetchAllEndpointModels()
+                },
+                onMinimize = { liveVoiceMinimized = true },
+                onTogglePause = { viewModel.toggleLiveVoicePause() },
+                onInterrupt = { viewModel.interruptLiveVoice() },
+                onCommitNow = { viewModel.commitLiveUtteranceNow() },
+                onCycleSpeed = { viewModel.cycleLiveSpeechRate() },
+                onEndSession = { viewModel.toggleHandsFree() },
+            )
+        }
+
         // CHAT-04/05: ModalBottomSheet model picker
         ModelSelectorSheet(
             visible = showModelPicker,
@@ -1344,6 +2040,7 @@ private suspend fun LazyListState.pinLastItemEnd(index: Int) {
 @Composable
 private fun JumpToLatestPillOverlay(
     visible: Boolean,
+    hasNewContent: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1353,22 +2050,17 @@ private fun JumpToLatestPillOverlay(
         exit = fadeOut(animationSpec = tween(150)),
         modifier = modifier
     ) {
-        JumpToLatestPill(onClick = onClick)
+        JumpToLatestPill(hasNewContent = hasNewContent, onClick = onClick)
     }
 }
 
-/**
- * 48-01 (PERF-15, 48-UI-SPEC §2): "Jump to latest" affordance — the ONLY new
- * composable in this phase. Coral pill (36dp visual) centered in a 48dp touch
- * target; announces politely at most once per latch set (content unchanged
- * while visible, so no re-announcement per streaming token).
- */
 @Composable
 private fun JumpToLatestPill(
+    hasNewContent: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val jumpCd = stringResource(R.string.cd_jump_latest)
+    val jumpCd = stringResource(if (hasNewContent) R.string.cd_jump_latest else R.string.cd_scroll_bottom)
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
@@ -1377,65 +2069,68 @@ private fun JumpToLatestPill(
             .clickable(onClick = onClick)
             .semantics {
                 contentDescription = jumpCd
-                liveRegion = LiveRegionMode.Polite
+                if (hasNewContent) liveRegion = LiveRegionMode.Polite
             }
     ) {
         Surface(
             shape = RoundedCornerShape(50),
-            color = MaterialTheme.colorScheme.primary,
-            contentColor = MaterialTheme.colorScheme.onPrimary,
+            color = if (hasNewContent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+            contentColor = if (hasNewContent) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
             shadowElevation = 6.dp
         ) {
-            Row(
-                modifier = Modifier
-                    .height(36.dp)
-                    .padding(horizontal = 16.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    Icons.Filled.KeyboardArrowDown,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    stringResource(R.string.latest),
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1
-                )
+            if (hasNewContent) {
+                Row(
+                    modifier = Modifier
+                        .height(36.dp)
+                        .padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        Icons.Filled.KeyboardArrowDown,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        stringResource(R.string.latest),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1
+                    )
+                }
+            } else {
+                Box(
+                    modifier = Modifier.size(38.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Filled.KeyboardArrowDown,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
             }
         }
     }
 }
 
 /**
- * CHAT-02/04/05: Inline model selector bar.
- * Replaces the TopAppBar — sits above the messages column, opens a ModalBottomSheet
- * when tapped. Shows the selected model name, a Local/Net pill, and the traffic light.
- * Also exposes a hamburger menu button on the left to open the drawer.
+ * Clean 3-slot top bar (ChatGPT / Claude / Gemini style):
+ * Left: Drawer menu · Center: Model pill with live status dot · Right: New Chat + Chat Options.
  */
 @Composable
 private fun InlineModelSelectorBar(
     selectedModelName: String?,
     isLocal: Boolean,
     isLoading: Boolean,
-    loadingModelName: String,
     trafficLight: TrafficLightState,
     onClick: () -> Unit,
     onOpenDrawer: () -> Unit,
-    // Thinking toggle (reasoning-capable models only): brain icon
-    // switch left of the traffic light. Hidden otherwise — no dead
-    // affordances.
-    thinkingEnabled: Boolean = false,
-    supportsThinking: Boolean = false,
-    onToggleThinking: () -> Unit = {},
-    hasSystemPrompt: Boolean = false,
-    onEditSystemPrompt: (() -> Unit)? = null,
-    onEditParameters: (() -> Unit)? = null,
+    showNewChat: Boolean = false,
+    onNewChat: () -> Unit = {},
+    hasActiveOptions: Boolean = false,
+    onOpenOptions: () -> Unit = {},
 ) {
-    val pillColor = if (isLocal) WarpedTheme.extendedColors.success else MaterialTheme.colorScheme.tertiary
-    val pillText = if (isLocal) "Local" else "Net"
     val lightColor = when {
         isLoading -> WarpedTheme.extendedColors.warning
         trafficLight == TrafficLightState.GREEN -> WarpedTheme.extendedColors.success
@@ -1443,14 +2138,23 @@ private fun InlineModelSelectorBar(
         trafficLight == TrafficLightState.RED -> MaterialTheme.colorScheme.error
         else -> MaterialTheme.colorScheme.outline
     }
+    val stateLabel = stringResource(
+        when (trafficLight) {
+            TrafficLightState.GREEN -> R.string.status_connected
+            TrafficLightState.YELLOW -> R.string.status_loading
+            TrafficLightState.RED -> R.string.status_not_connected
+            TrafficLightState.GRAY -> R.string.status_no_model
+        }
+    )
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 4.dp, vertical = 4.dp),
+            .padding(horizontal = 6.dp, vertical = 4.dp),
         color = Color.Transparent
     ) {
         Row(
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             IconButton(onClick = onOpenDrawer) {
                 Icon(
@@ -1459,95 +2163,451 @@ private fun InlineModelSelectorBar(
                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            Surface(
-                modifier = Modifier
-                    .weight(1f)
-                    .clickable(onClick = onClick)
-                    .padding(vertical = 6.dp, horizontal = 4.dp),
-                color = Color.Transparent
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.Center,
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (selectedModelName != null) {
-                        Surface(
-                            shape = RoundedCornerShape(4.dp),
-                            color = pillColor.copy(alpha = 0.15f)
-                        ) {
+                Surface(
+                    onClick = onClick,
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    ) {
+                        Icon(
+                            Icons.Filled.Circle,
+                            contentDescription = stringResource(R.string.cd_connection_status_fmt, stateLabel),
+                            tint = lightColor,
+                            modifier = Modifier.size(8.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = selectedModelName ?: stringResource(R.string.select_model),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (selectedModelName != null && !isLocal) {
+                            Spacer(Modifier.width(6.dp))
                             Text(
-                                text = pillText,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                text = "API",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = pillColor,
-                                maxLines = 1
+                                color = MaterialTheme.colorScheme.tertiary,
                             )
                         }
-                        Spacer(Modifier.width(8.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Icon(
+                            Icons.Filled.KeyboardArrowDown,
+                            contentDescription = stringResource(R.string.cd_select_model),
+                            modifier = Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
+                }
+            }
+            if (showNewChat) {
+                IconButton(onClick = onNewChat, modifier = Modifier.size(40.dp)) {
+                    Icon(
+                        Icons.Filled.AddComment,
+                        contentDescription = stringResource(R.string.cd_new_chat),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(21.dp),
+                    )
+                }
+            }
+            Box {
+                IconButton(onClick = onOpenOptions, modifier = Modifier.size(40.dp)) {
+                    Icon(
+                        Icons.Filled.Tune,
+                        contentDescription = stringResource(R.string.cd_chat_options),
+                        tint = if (hasActiveOptions) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+                if (hasActiveOptions) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 8.dp, end = 8.dp)
+                            .size(7.dp)
+                            .background(MaterialTheme.colorScheme.primary, CircleShape)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StarterActionCard(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = modifier,
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp),
+            )
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ChatOptionsSheet(
+    selectedModelName: String?,
+    systemPrompt: String?,
+    supportsThinking: Boolean,
+    thinkingEnabled: Boolean,
+    hasMessages: Boolean,
+    hasSavedConversation: Boolean,
+    onDismiss: () -> Unit,
+    onEditSystemPrompt: () -> Unit,
+    onToggleThinking: () -> Unit,
+    onEditParameters: () -> Unit,
+    onSearchInChat: () -> Unit,
+    onCopyExport: () -> Unit,
+    onShareExport: () -> Unit,
+    onDeleteConversation: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.chat_options_title),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+            )
+            // Chat Instructions / Persona
+            ListItem(
+                headlineContent = { Text(stringResource(R.string.chat_options_instructions)) },
+                supportingContent = {
                     Text(
-                        text = selectedModelName ?: stringResource(R.string.select_model),
-                        style = MaterialTheme.typography.titleSmall,
+                        text = systemPrompt?.take(72) ?: stringResource(R.string.chat_options_instructions_default),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
                     )
+                },
+                leadingContent = {
+                    Icon(
+                        Icons.AutoMirrored.Filled.Notes,
+                        contentDescription = null,
+                        tint = if (systemPrompt != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                },
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onEditSystemPrompt),
+            )
+            // Thinking toggle (when supported)
+            if (supportsThinking) {
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.chat_options_thinking)) },
+                    supportingContent = { Text(stringResource(R.string.chat_options_thinking_desc)) },
+                    leadingContent = {
+                        Icon(
+                            painterResource(id = R.drawable.neurology_24),
+                            contentDescription = null,
+                            tint = if (thinkingEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    },
+                    trailingContent = {
+                        Switch(checked = thinkingEnabled, onCheckedChange = { onToggleThinking() })
+                    },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onToggleThinking),
+                )
+            }
+            // Generation Parameters
+            if (selectedModelName != null) {
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.chat_options_params)) },
+                    supportingContent = { Text(stringResource(R.string.chat_options_params_desc)) },
+                    leadingContent = {
+                        Icon(
+                            Icons.Filled.Tune,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onEditParameters),
+                )
+            }
+            if (hasMessages) {
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.chat_options_search)) },
+                    supportingContent = { Text(stringResource(R.string.chat_options_search_desc)) },
+                    leadingContent = {
+                        Icon(Icons.Filled.Search, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onSearchInChat),
+                )
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.chat_options_copy_export)) },
+                    supportingContent = { Text(stringResource(R.string.chat_options_copy_export_desc)) },
+                    leadingContent = {
+                        Icon(Icons.Filled.ContentCopy, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onCopyExport),
+                )
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.chat_options_export)) },
+                    supportingContent = { Text(stringResource(R.string.chat_options_export_desc)) },
+                    leadingContent = {
+                        Icon(Icons.Filled.Share, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onShareExport),
+                )
+            }
+            if (hasSavedConversation) {
+                ListItem(
+                    headlineContent = {
+                        Text(
+                            stringResource(R.string.chat_options_delete),
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    },
+                    supportingContent = { Text(stringResource(R.string.chat_options_delete_desc)) },
+                    leadingContent = {
+                        Icon(Icons.Filled.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                    },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onDeleteConversation),
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ImageModelDownloadSheet(
+    onDismiss: () -> Unit,
+    onReady: () -> Unit,
+    imagineViewModel: com.warped.ui.imagine.ImagineViewModel = hiltViewModel(),
+) {
+    val ui by imagineViewModel.ui.collectAsStateWithLifecycle()
+    LaunchedEffect(ui.installed) {
+        if (ui.installed) onReady()
+    }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Icon(
+                    Icons.Filled.AutoAwesome,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(26.dp),
+                )
+                Text(
+                    text = stringResource(R.string.image_model_sheet_title),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            Text(
+                text = stringResource(R.string.image_model_sheet_desc),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (ui.downloading) {
+                val frac = if (ui.downloadTotal > 0) (ui.downloadDone.toFloat() / ui.downloadTotal).coerceIn(0f, 1f) else 0f
+                LinearProgressIndicator(progress = { frac }, modifier = Modifier.fillMaxWidth())
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "${ui.downloadDone / (1024 * 1024)} / ${ui.downloadTotal / (1024 * 1024)} MB",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    TextButton(onClick = { imagineViewModel.cancelDownload() }) {
+                        Text(stringResource(R.string.cancel))
+                    }
+                }
+            } else {
+                ui.downloadError?.let { err ->
+                    Text(err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+                Button(
+                    onClick = { imagineViewModel.download() },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    if (onEditParameters != null) {
-                        IconButton(onClick = onEditParameters, modifier = Modifier.size(40.dp)) {
-                            Icon(
-                                Icons.Filled.Tune,
-                                contentDescription = stringResource(R.string.cd_model_parameters),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                                modifier = Modifier.size(22.dp),
+                    Text(stringResource(R.string.image_model_download_btn))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InChatSearchBar(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    matchCount: Int,
+    currentMatch: Int,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
+    onClose: () -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+        ) {
+            Icon(
+                Icons.Filled.Search,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(8.dp))
+            androidx.compose.foundation.text.BasicTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
+                cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
+                decorationBox = { inner ->
+                    Box {
+                        if (query.isEmpty()) {
+                            Text(
+                                stringResource(R.string.chat_search_placeholder),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
+                        inner()
                     }
-                    if (onEditSystemPrompt != null) {
-                        IconButton(onClick = onEditSystemPrompt, modifier = Modifier.size(40.dp)) {
-                            Icon(
-                                Icons.AutoMirrored.Filled.Notes,
-                                contentDescription = stringResource(R.string.cd_system_prompt),
-                                tint = if (hasSystemPrompt) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                                modifier = Modifier.size(22.dp),
-                            )
-                        }
-                        Spacer(Modifier.width(2.dp))
-                    }
-                    if (supportsThinking) {
-                        IconButton(
-                            onClick = onToggleThinking,
-                            modifier = Modifier.size(40.dp),
-                        ) {
-                            Icon(
-                                painterResource(id = R.drawable.neurology_24),
-                                contentDescription = stringResource(R.string.cd_toggle_thinking),
-                                tint = if (thinkingEnabled) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                                modifier = Modifier.size(22.dp),
-                            )
-                        }
-                        Spacer(Modifier.width(2.dp))
-                    }
-                    // TalkBack announces the actual state, not just "status".
-                    val stateLabel = stringResource(
-                        when (trafficLight) {
-                            TrafficLightState.GREEN -> R.string.status_connected
-                            TrafficLightState.YELLOW -> R.string.status_loading
-                            TrafficLightState.RED -> R.string.status_not_connected
-                            TrafficLightState.GRAY -> R.string.status_no_model
-                        }
+                },
+                modifier = Modifier.weight(1f).padding(vertical = 8.dp),
+            )
+            if (query.isNotBlank()) {
+                Text(
+                    text = if (matchCount > 0) stringResource(R.string.chat_search_count_fmt, currentMatch, matchCount)
+                    else stringResource(R.string.chat_search_no_matches),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
+            }
+            IconButton(onClick = onPrev, enabled = matchCount > 0, modifier = Modifier.size(34.dp)) {
+                Icon(Icons.Filled.KeyboardArrowUp, contentDescription = stringResource(R.string.cd_search_prev), modifier = Modifier.size(20.dp))
+            }
+            IconButton(onClick = onNext, enabled = matchCount > 0, modifier = Modifier.size(34.dp)) {
+                Icon(Icons.Filled.KeyboardArrowDown, contentDescription = stringResource(R.string.cd_search_next), modifier = Modifier.size(20.dp))
+            }
+            IconButton(onClick = onClose, modifier = Modifier.size(34.dp)) {
+                Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.cd_close), modifier = Modifier.size(18.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun SlashCommandPalette(
+    commands: List<SlashCommand>,
+    onSelect: (SlashCommand) -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(16.dp),
+        shadowElevation = 6.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+    ) {
+        Column(modifier = Modifier.padding(vertical = 6.dp)) {
+            commands.forEach { cmd ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onSelect(cmd) }
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = cmd.command,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
                     )
-                    Icon(
-                        Icons.Filled.Circle,
-                        contentDescription = stringResource(R.string.cd_connection_status_fmt, stateLabel),
-                        tint = lightColor,
-                        modifier = Modifier.size(10.dp)
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Icon(
-                        Icons.Filled.KeyboardArrowDown,
-                        contentDescription = stringResource(R.string.cd_select_model),
-                        modifier = Modifier.size(20.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    Text(
+                        text = stringResource(cmd.descriptionRes),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }

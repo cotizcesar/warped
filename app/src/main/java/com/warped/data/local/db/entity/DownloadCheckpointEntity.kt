@@ -17,6 +17,6 @@ data class DownloadCheckpointEntity(
     val totalBytes: Long,
     @ColumnInfo(name = "downloaded_bytes")
     val downloadedBytes: Long,
-    @ColumnInfo(name = "is_gated")
+    @ColumnInfo(name = "is_gated", defaultValue = "0")
     val isGated: Boolean = false,
 )

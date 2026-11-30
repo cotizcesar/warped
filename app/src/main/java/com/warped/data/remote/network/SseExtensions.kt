@@ -55,6 +55,8 @@ fun ResponseBody.asSseFlow(json: Json): Flow<StreamToken> = flow {
                 }
             }
         }
+        if (reasoningOpen) emit(StreamToken.Delta("</think>"))
+        emit(StreamToken.Done())
     } catch (e: IOException) {
         if (reasoningOpen) emit(StreamToken.Delta("</think>"))
         emit(StreamToken.Error("Connection lost: ${e.message}"))
@@ -82,6 +84,7 @@ fun ResponseBody.asOllamaFlow(json: Json): Flow<StreamToken> = flow {
                 }
             } catch (_: Exception) { /* skip malformed JSON */ }
         }
+        emit(StreamToken.Done())
     } catch (e: IOException) {
         emit(StreamToken.Error("Connection lost: ${e.message}"))
     } finally {
@@ -150,6 +153,7 @@ fun ResponseBody.asCompletionsSseFlow(json: Json): Flow<StreamToken> = flow {
                 }
             }
         }
+        emit(StreamToken.Done())
     } catch (e: IOException) {
         emit(StreamToken.Error("Connection lost: ${e.message}"))
     } finally {
@@ -171,11 +175,12 @@ fun ResponseBody.asOllamaGenerateFlow(json: Json): Flow<StreamToken> = flow {
                     return@flow
                 }
                 val content = chunk.response
-                if (content.isNotBlank()) {
+                if (content.isNotEmpty()) {
                     emit(StreamToken.Delta(content))
                 }
             } catch (e: Exception) { Timber.e(e, "SSE: Ollama generate chunk parse failed") }
         }
+        emit(StreamToken.Done())
     } catch (e: IOException) {
         emit(StreamToken.Error("Connection lost: ${e.message}"))
     } finally {

@@ -16,10 +16,13 @@ import com.warped.R
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import timber.log.Timber
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 
 /**
@@ -49,6 +52,8 @@ class LocalApiService : Service() {
     @Inject lateinit var preferences: LocalApiPreferences
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var startJob: Job? = null
+    private val stopping = AtomicBoolean(false)
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -57,13 +62,20 @@ class LocalApiService : Service() {
             shutdown()
             return START_NOT_STICKY
         }
+        stopping.set(false)
         if (!enterForeground(buildNotification(this, getString(R.string.local_api_notif_starting)))) {
             stopSelf()
             return START_NOT_STICKY
         }
-        scope.launch {
+        startJob?.cancel()
+        startJob = scope.launch {
             val config = preferences.loadConfig()
+            if (!isActive || stopping.get()) return@launch
             if (controller.start(config)) {
+                if (!isActive || stopping.get()) {
+                    controller.stop()
+                    return@launch
+                }
                 val status = controller.status.value as? LocalApiStatus.Running
                 val text = getString(R.string.local_api_notif_running, config.bindHost, status?.port ?: config.port)
                 getSystemService(NotificationManager::class.java)
@@ -89,6 +101,9 @@ class LocalApiService : Service() {
     }
 
     private fun shutdown() {
+        stopping.set(true)
+        startJob?.cancel()
+        startJob = null
         controller.stop()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()

@@ -17,12 +17,16 @@ import com.warped.R
 import com.warped.WarpedApplication
 import com.warped.data.local.db.dao.DownloadCheckpointDao
 import com.warped.data.local.db.entity.DownloadCheckpointEntity
+import com.warped.data.local.inference.sanitizeImportFileName
 import com.warped.data.repository.ModelAllowlistRepository
 import com.warped.domain.model.LocalModel
 import com.warped.domain.model.prettyModelName
 import com.warped.domain.repository.LocalModelRepository
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import timber.log.Timber
@@ -63,6 +67,7 @@ class ModelDownloadWorker @AssistedInject constructor(
             )
         )
 
+        val isGguf = localFileName.endsWith(".gguf", ignoreCase = true)
         val localModel = LocalModel(
             // Display name from the catalog entry (matched by
             // download id), prettified stem otherwise — never the
@@ -71,10 +76,10 @@ class ModelDownloadWorker @AssistedInject constructor(
                 ?: prettyModelName(localFileName),
             filePath = destFile.absolutePath,
             sizeBytes = destFile.length().takeIf { it > 0 } ?: fileSizeBytes,
-            quantization = "N/A",
+            quantization = if (isGguf) com.warped.data.local.inference.extractGgufQuantization(localFileName) else "N/A",
             parameterCount = "Unknown",
-            architecture = "LiteRT-LM",
-            modelFormat = "LITERTLM",
+            architecture = if (isGguf) "llama.cpp" else "LiteRT-LM",
+            modelFormat = if (isGguf) "GGUF" else "LITERTLM",
             importedAt = Instant.now()
         )
         localModelRepository.saveModel(localModel)
@@ -113,6 +118,7 @@ class ModelDownloadWorker @AssistedInject constructor(
         private const val WRITE_BUFFER_BYTES = 256 * 1024
         private const val CHECKPOINT_INTERVAL_BYTES = 16L * 1024 * 1024
         private const val NOTIFICATION_UPDATE_INTERVAL_MS = 2_000L
+        private const val MAX_RETRIES = 5
 
         fun createInputData(
             modelId: String,
@@ -140,17 +146,24 @@ class ModelDownloadWorker @AssistedInject constructor(
 
         Timber.d("ModelDownloadWorker: starting download — modelId=$modelId isGated=$isGated url=$fileUrl")
 
-        val localFileName = fileName.substringAfterLast("/")
+        val localFileName = sanitizeImportFileName(fileName)
+            ?: return Result.failure(workDataOf("error" to "Invalid model filename"))
         val modelsDir =
             File(applicationContext.filesDir, "models").also { it.mkdirs() }
         val destFile = File(modelsDir, localFileName)
 
-        // Restore checkpoint — priority: Room > file length > 0
+        // Never extend past bytes actually flushed to disk: if checkpoint claims
+        // more bytes than destFile.length() (unflushed buffer on pause), extending
+        // with RandomAccessFile.setLength() would insert a zero-filled hole.
+        val diskBytes = if (destFile.exists()) destFile.length() else 0L
         val resumeOffset = when {
-            checkpoint != null && destFile.exists() ->
-                destFile.length().coerceAtLeast(checkpoint.downloadedBytes)
-            destFile.exists() -> destFile.length()
-            else -> 0L
+            fileSizeBytes > 0 && diskBytes > fileSizeBytes -> {
+                destFile.delete()
+                0L
+            }
+            checkpoint != null && diskBytes > 0 ->
+                minOf(diskBytes, checkpoint.downloadedBytes).coerceAtLeast(0L)
+            else -> diskBytes
         }
 
         var foregroundUpdatesAllowed = true
@@ -164,6 +177,7 @@ class ModelDownloadWorker @AssistedInject constructor(
                 Timber.w(e, "ModelDownloadWorker: foreground notification unavailable; continuing download")
             }
 
+        var resolvedTotalSize = fileSizeBytes
         return try {
             // Phase 49 (DEL-04): direct downloads — no token, no Authorization
             // header. The static catalog ships only public models.
@@ -177,192 +191,213 @@ class ModelDownloadWorker @AssistedInject constructor(
             }
             val request = requestBuilder.build()
 
-            val response = okHttpClient.newCall(request).execute()
-            Timber.d("ModelDownloadWorker: HTTP ${response.code} for $fileUrl")
-            // 416 on resume with an already-complete file: nothing left to fetch.
-            if (resumeOffset > 0 && response.code == 416 &&
-                fileSizeBytes > 0 && destFile.length() == fileSizeBytes
-            ) {
-                response.close()
-                return finishDownload(modelId, fileName, fileUrl, localFileName, destFile,
-                    fileSizeBytes, effectiveGated, foregroundUpdatesAllowed)
-            }
-            if (!response.isSuccessful && response.code != 206) {
-                val hfErrorBody = if (response.code in 400..403) {
-                    try { response.body?.charStream()?.readText()?.take(500) } catch (_: Exception) { null }
-                } else null
-                Timber.e("ModelDownloadWorker: HF error body — $hfErrorBody")
-                val errorMsg = when (response.code) {
-                    401 -> applicationContext.getString(R.string.dl_err_401)
-                    403 -> {
-                        if (!hfErrorBody.isNullOrBlank()) {
-                            val modelId = hfErrorBody.substringAfter("model ").substringBefore(" is restricted").ifBlank { null }
-                            if (modelId != null) applicationContext.getString(R.string.dl_err_403_model_fmt, modelId)
-                            else applicationContext.getString(R.string.dl_err_403_body_fmt, hfErrorBody)
-                        } else {
-                            applicationContext.getString(R.string.dl_err_403_generic)
-                        }
-                    }
-                    404 -> applicationContext.getString(R.string.dl_err_404)
-                    else -> applicationContext.getString(R.string.dl_err_http_fmt, response.code, response.message)
+            okHttpClient.newCall(request).execute().use { response ->
+                Timber.d("ModelDownloadWorker: HTTP ${response.code} for $fileUrl")
+                // 416 on resume with an already-complete file: nothing left to fetch.
+                if (resumeOffset > 0 && response.code == 416 &&
+                    fileSizeBytes > 0 && destFile.length() == fileSizeBytes
+                ) {
+                    return finishDownload(modelId, fileName, fileUrl, localFileName, destFile,
+                        fileSizeBytes, effectiveGated, foregroundUpdatesAllowed)
                 }
-                Timber.e("ModelDownloadWorker: download failed — $errorMsg")
-                return Result.failure(workDataOf("error" to errorMsg))
-            }
-
-            val body = response.body ?: return Result.failure()
-
-            val totalSize = when {
-                fileSizeBytes > 0 -> fileSizeBytes
-                body.contentLength() > 0 -> body.contentLength() + (if (response.code == 206) resumeOffset else 0L)
-                else -> 0L
-            }
-
-            // A server that ignores Range answers 200 with the FULL body.
-            // Writing it at resumeOffset produced a corrupt offset+size file
-            // that was then registered as a valid model — restart from 0.
-            val writeOffset = if (resumeOffset > 0 && response.code == 206) resumeOffset else 0L
-            RandomAccessFile(destFile, "rw").use { it.setLength(writeOffset) }
-
-            body.byteStream().use { input ->
-                java.io.BufferedOutputStream(
-                    java.io.FileOutputStream(destFile, writeOffset > 0),
-                    WRITE_BUFFER_BYTES
-                ).use { output ->
-                    val buffer = ByteArray(READ_BUFFER_BYTES)
-                    var bytesRead: Int
-                    var totalRead = writeOffset
-                    var lastCheckpointUpdate = 0L
-                    var lastProgressUpdateTime = 0L
-                    var lastNotificationUpdateTime = 0L
-                    var lastSpeedSampleTime = System.currentTimeMillis()
-                    var lastSpeedSampleBytes = totalRead
-                    var speedBytesPerSecond = 0L
-                    var lastProgress = -1
-
-                    while (input.read(buffer).also { bytesRead = it } != -1) {
-                        // Check for cancellation (pause/cancel from Manager)
-                        if (isStopped) {
-                            // Persist checkpoint before exiting (flush first so the
-                            // checkpoint never claims bytes not yet on disk).
-                            output.flush()
-                            checkpointDao.upsertCheckpoint(
-                                DownloadCheckpointEntity(
-                                    isGated = effectiveGated,
-                                    modelId = modelId,
-                                    fileName = fileName,
-                                    fileUrl = fileUrl,
-                                    totalBytes = totalSize,
-                                    downloadedBytes = totalRead
-                                )
-                            )
-                            return Result.success() // success = don't retry; pause handled by Manager
-                        }
-
-                        output.write(buffer, 0, bytesRead)
-                        totalRead += bytesRead
-
-                        // Update WorkManager progress (for UI observation via WorkInfo)
-                        val progress = if (totalSize > 0) {
-                            (totalRead * 100 / totalSize).toInt().coerceIn(0, 100)
-                        } else 0
-                        val now = System.currentTimeMillis()
-                        val speedElapsedMs = now - lastSpeedSampleTime
-                        if (speedElapsedMs >= PROGRESS_UPDATE_INTERVAL_MS) {
-                            speedBytesPerSecond = ((totalRead - lastSpeedSampleBytes) * 1000 / speedElapsedMs)
-                                .coerceAtLeast(0L)
-                            lastSpeedSampleBytes = totalRead
-                            lastSpeedSampleTime = now
-                        }
-
-                        if (now - lastProgressUpdateTime >= PROGRESS_UPDATE_INTERVAL_MS || progress != lastProgress) {
-                            setProgress(
-                                workDataOf(
-                                    PROGRESS to progress,
-                                    DOWNLOADED_BYTES to totalRead,
-                                    TOTAL_BYTES to totalSize,
-                                    SPEED_BYTES_PER_SECOND to speedBytesPerSecond
-                                )
-                            )
-                            lastProgress = progress
-                            lastProgressUpdateTime = now
-                        }
-
-                        if (foregroundUpdatesAllowed && now - lastNotificationUpdateTime >= NOTIFICATION_UPDATE_INTERVAL_MS) {
-                            try {
-                                val notification = createForegroundInfo(
-                                    modelId,
-                                    localFileName,
-                                    progress,
-                                    totalRead,
-                                    totalSize,
-                                    speedBytesPerSecond
-                                )
-                                setForeground(notification)
-                                lastNotificationUpdateTime = now
-                            } catch (e: Exception) {
-                                foregroundUpdatesAllowed = false
-                                Timber.w(e, "ModelDownloadWorker: disabling foreground notification updates")
+                if (resumeOffset > 0 && response.code == 416) {
+                    Timber.w("ModelDownloadWorker: HTTP 416 on resumeOffset=$resumeOffset; resetting partial file")
+                    destFile.delete()
+                    checkpointDao.deleteCheckpoint(modelId)
+                    return if (runAttemptCount < MAX_RETRIES) Result.retry() else Result.failure(
+                        workDataOf("error" to applicationContext.getString(R.string.dl_err_http_fmt, 416, response.message))
+                    )
+                }
+                if (!response.isSuccessful && response.code != 206) {
+                    val hfErrorBody = if (response.code in 400..403) {
+                        try { response.body?.charStream()?.readText()?.take(500) } catch (_: Exception) { null }
+                    } else null
+                    Timber.e("ModelDownloadWorker: HF error body — $hfErrorBody")
+                    val errorMsg = when (response.code) {
+                        401 -> applicationContext.getString(R.string.dl_err_401)
+                        403 -> {
+                            if (!hfErrorBody.isNullOrBlank()) {
+                                val restrictedId = hfErrorBody.substringAfter("model ", "")
+                                    .substringBefore(" is restricted", "")
+                                    .ifBlank { null }
+                                if (restrictedId != null) applicationContext.getString(R.string.dl_err_403_model_fmt, restrictedId)
+                                else applicationContext.getString(R.string.dl_err_403_body_fmt, hfErrorBody)
+                            } else {
+                                applicationContext.getString(R.string.dl_err_403_generic)
                             }
                         }
+                        404 -> applicationContext.getString(R.string.dl_err_404)
+                        else -> applicationContext.getString(R.string.dl_err_http_fmt, response.code, response.message)
+                    }
+                    Timber.e("ModelDownloadWorker: download failed — $errorMsg")
+                    return Result.failure(workDataOf("error" to errorMsg))
+                }
 
-                        // Persist checkpoint every ~16 MB: per-MB DB writes were
-                        // thousands of SQLCipher transactions per model on slow flash.
-                        if (totalRead - lastCheckpointUpdate > CHECKPOINT_INTERVAL_BYTES) {
-                            output.flush()
-                            checkpointDao.upsertCheckpoint(
-                                DownloadCheckpointEntity(
-                                    isGated = effectiveGated,
-                                    modelId = modelId,
-                                    fileName = fileName,
-                                    fileUrl = fileUrl,
-                                    totalBytes = totalSize,
-                                    downloadedBytes = totalRead
+                val body = response.body ?: return Result.failure()
+
+                // Verify Content-Range start matches requested resumeOffset on 206
+                val contentRangeValid = response.code == 206 && run {
+                    val cr = response.header("Content-Range")
+                    cr == null || cr.startsWith("bytes $resumeOffset-")
+                }
+                val writeOffset = if (resumeOffset > 0 && contentRangeValid) resumeOffset else 0L
+                val totalSize = when {
+                    body.contentLength() > 0 -> body.contentLength() + writeOffset
+                    fileSizeBytes > 0 -> fileSizeBytes
+                    else -> 0L
+                }
+                resolvedTotalSize = totalSize
+
+                RandomAccessFile(destFile, "rw").use { it.setLength(writeOffset) }
+
+                body.byteStream().use { input ->
+                    java.io.BufferedOutputStream(
+                        java.io.FileOutputStream(destFile, writeOffset > 0),
+                        WRITE_BUFFER_BYTES
+                    ).use { output ->
+                        val buffer = ByteArray(READ_BUFFER_BYTES)
+                        var bytesRead: Int
+                        var totalRead = writeOffset
+                        var lastCheckpointUpdate = writeOffset
+                        var lastProgressUpdateTime = 0L
+                        var lastNotificationUpdateTime = 0L
+                        var lastSpeedSampleTime = System.currentTimeMillis()
+                        var lastSpeedSampleBytes = totalRead
+                        var speedBytesPerSecond = 0L
+                        var lastProgress = -1
+
+                        while (input.read(buffer).also { bytesRead = it } != -1) {
+                            if (isStopped) {
+                                output.flush()
+                                withContext(NonCancellable) {
+                                    checkpointDao.upsertCheckpoint(
+                                        DownloadCheckpointEntity(
+                                            isGated = effectiveGated,
+                                            modelId = modelId,
+                                            fileName = fileName,
+                                            fileUrl = fileUrl,
+                                            totalBytes = totalSize,
+                                            downloadedBytes = totalRead
+                                        )
+                                    )
+                                }
+                                return Result.success()
+                            }
+
+                            output.write(buffer, 0, bytesRead)
+                            totalRead += bytesRead
+
+                            val progress = if (totalSize > 0) {
+                                (totalRead * 100 / totalSize).toInt().coerceIn(0, 100)
+                            } else 0
+                            val now = System.currentTimeMillis()
+                            val speedElapsedMs = now - lastSpeedSampleTime
+                            if (speedElapsedMs >= PROGRESS_UPDATE_INTERVAL_MS) {
+                                speedBytesPerSecond = ((totalRead - lastSpeedSampleBytes) * 1000 / speedElapsedMs)
+                                    .coerceAtLeast(0L)
+                                lastSpeedSampleBytes = totalRead
+                                lastSpeedSampleTime = now
+                            }
+
+                            if (now - lastProgressUpdateTime >= PROGRESS_UPDATE_INTERVAL_MS || progress != lastProgress) {
+                                setProgress(
+                                    workDataOf(
+                                        PROGRESS to progress,
+                                        DOWNLOADED_BYTES to totalRead,
+                                        TOTAL_BYTES to totalSize,
+                                        SPEED_BYTES_PER_SECOND to speedBytesPerSecond
+                                    )
                                 )
-                            )
-                            lastCheckpointUpdate = totalRead
+                                lastProgress = progress
+                                lastProgressUpdateTime = now
+                            }
+
+                            if (foregroundUpdatesAllowed && now - lastNotificationUpdateTime >= NOTIFICATION_UPDATE_INTERVAL_MS) {
+                                try {
+                                    val notification = createForegroundInfo(
+                                        modelId,
+                                        localFileName,
+                                        progress,
+                                        totalRead,
+                                        totalSize,
+                                        speedBytesPerSecond
+                                    )
+                                    setForeground(notification)
+                                    lastNotificationUpdateTime = now
+                                } catch (e: Exception) {
+                                    foregroundUpdatesAllowed = false
+                                    Timber.w(e, "ModelDownloadWorker: disabling foreground notification updates")
+                                }
+                            }
+
+                            if (totalRead - lastCheckpointUpdate > CHECKPOINT_INTERVAL_BYTES) {
+                                output.flush()
+                                checkpointDao.upsertCheckpoint(
+                                    DownloadCheckpointEntity(
+                                        isGated = effectiveGated,
+                                        modelId = modelId,
+                                        fileName = fileName,
+                                        fileUrl = fileUrl,
+                                        totalBytes = totalSize,
+                                        downloadedBytes = totalRead
+                                    )
+                                )
+                                lastCheckpointUpdate = totalRead
+                            }
                         }
                     }
                 }
-            }
 
-            // Truncated stream (connection closed early without an exception):
-            // never register a partial file as a model.
-            if (totalSize > 0 && destFile.length() != totalSize) {
-                Timber.w("ModelDownloadWorker: size mismatch ${destFile.length()} != $totalSize — retrying")
-                return Result.retry()
-            }
+                // Truncated or oversized stream: never register a corrupt file as a model.
+                if (totalSize > 0 && destFile.length() != totalSize) {
+                    Timber.w("ModelDownloadWorker: size mismatch ${destFile.length()} != $totalSize — retrying")
+                    if (destFile.length() > totalSize) {
+                        destFile.delete()
+                        checkpointDao.deleteCheckpoint(modelId)
+                    }
+                    return if (runAttemptCount < MAX_RETRIES) Result.retry() else Result.failure(
+                        workDataOf("error" to "Incomplete download")
+                    )
+                }
 
-            finishDownload(modelId, fileName, fileUrl, localFileName, destFile,
-                totalSize, effectiveGated, foregroundUpdatesAllowed)
+                finishDownload(modelId, fileName, fileUrl, localFileName, destFile,
+                    totalSize, effectiveGated, foregroundUpdatesAllowed)
+            }
+        } catch (e: CancellationException) {
+            withContext(NonCancellable) {
+                runCatching {
+                    checkpointDao.upsertCheckpoint(
+                        DownloadCheckpointEntity(
+                            isGated = effectiveGated,
+                            modelId = modelId,
+                            fileName = fileName,
+                            fileUrl = fileUrl,
+                            totalBytes = resolvedTotalSize,
+                            downloadedBytes = destFile.length()
+                        )
+                    )
+                }
+            }
+            throw e
         } catch (e: Exception) {
             Timber.e(e, "ModelDownloadWorker: download exception — modelId=$modelId")
-            if (isStopped) {
-                // Cancelled by user (pause) — save checkpoint and don't retry
-                checkpointDao.upsertCheckpoint(
-                    DownloadCheckpointEntity(
-                        isGated = effectiveGated,
-                        modelId = modelId,
-                        fileName = fileName,
-                        fileUrl = fileUrl,
-                        totalBytes = fileSizeBytes,
-                        downloadedBytes = destFile.length()
+            withContext(NonCancellable) {
+                runCatching {
+                    checkpointDao.upsertCheckpoint(
+                        DownloadCheckpointEntity(
+                            isGated = effectiveGated,
+                            modelId = modelId,
+                            fileName = fileName,
+                            fileUrl = fileUrl,
+                            totalBytes = resolvedTotalSize,
+                            downloadedBytes = destFile.length()
+                        )
                     )
-                )
-                return Result.success()
+                }
             }
-            // Genuine error — save checkpoint and retry
-            checkpointDao.upsertCheckpoint(
-                DownloadCheckpointEntity(
-                                    isGated = effectiveGated,
-                    modelId = modelId,
-                    fileName = fileName,
-                    fileUrl = fileUrl,
-                    totalBytes = fileSizeBytes,
-                    downloadedBytes = destFile.length()
-                )
-            )
-            Result.retry()
+            if (isStopped) Result.success()
+            else if (runAttemptCount < MAX_RETRIES) Result.retry()
+            else Result.failure(workDataOf("error" to (e.message ?: "Download failed")))
         }
     }
 
@@ -401,14 +436,15 @@ class ModelDownloadWorker @AssistedInject constructor(
             .addAction(android.R.drawable.ic_media_pause, applicationContext.getString(R.string.cancel), cancelIntent)
             .build()
 
+        val notifId = NOTIFICATION_ID_BASE + (modelId.hashCode() and 0x1FF)
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             ForegroundInfo(
-                NOTIFICATION_ID_BASE + modelId.hashCode(),
+                notifId,
                 notification,
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
             )
         } else {
-            ForegroundInfo(NOTIFICATION_ID_BASE + modelId.hashCode(), notification)
+            ForegroundInfo(notifId, notification)
         }
     }
 

@@ -1,22 +1,33 @@
 package com.warped.ui.chat.components
 
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
 import android.util.Base64
 import android.widget.Toast
+import androidx.core.content.FileProvider
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -29,6 +40,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Edit
@@ -46,9 +63,11 @@ import com.warped.ui.components.WarpedAlertDialog
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -65,6 +84,8 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.warped.R
 import com.warped.domain.model.ChatMessage
 import com.warped.domain.model.GroundedSource
@@ -74,7 +95,12 @@ import com.warped.domain.model.SyntaxTheme
 import com.warped.domain.model.parseToolRow
 import com.warped.domain.model.toolDisplayName
 import com.warped.domain.model.toolDisplayNameCapitalized
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
 
 @Composable
 fun MessageBubble(
@@ -111,6 +137,8 @@ fun MessageBubble(
     onEdit: (() -> Unit)? = null,
     // Play AI-content policy: report this AI answer. Null = hidden.
     onReport: (() -> Unit)? = null,
+    // Remix / edit an image directly in chat (img2img). Null = hidden.
+    onRemixImage: ((Uri) -> Unit)? = null,
 ) {
     val isUser = message.role == Role.USER
     // Phase 49 (DEL-01): persisted tool rows render as collapsed transcript
@@ -141,7 +169,7 @@ fun MessageBubble(
     // A null callback renders plain (no annotations, no affordance) on
     // no-source turns; out-of-range/omitida taps resolve to null and are
     // ignored — no crash, no sheet.
-    val citationClick: ((Int) -> Unit)? =
+    val citationClick: ((Int) -> Unit)? = remember(fuenteList, sourceDetails) {
         if (fuenteList.any { it.clickable }) {
             { n ->
                 val item = fuenteList.firstOrNull { it.number == n }
@@ -149,8 +177,6 @@ fun MessageBubble(
                     val resolved = if (sourceDetails.isNotEmpty()) {
                         previewForTap(sourceDetails, n - 1)
                     } else {
-                        // Legacy ok-only rows predate hydrated details:
-                        // same text-only construction as the card path.
                         GroundedSource(url = item.url)
                     }
                     if (resolved != null) {
@@ -162,6 +188,7 @@ fun MessageBubble(
         } else {
             null
         }
+    }
     // Live turns force the panel open (it grows with the trace); completed
     // turns respect the manual toggle (default shut — the panel collapses
     // when the answer lands, user decision 2026-10-03).
@@ -206,6 +233,8 @@ fun MessageBubble(
             // keep the 340dp cap.
             modifier = if (isUser) {
                 Modifier.widthIn(max = 340.dp)
+            } else if (isStreaming) {
+                Modifier.fillMaxWidth()
             } else {
                 Modifier
                     .fillMaxWidth()
@@ -265,12 +294,22 @@ fun MessageBubble(
                     Spacer(Modifier.height(4.dp))
                 }
 
+                // Collapsible tool-call audit cards (Claude/ChatGPT style): collapsed by default,
+                // tap to inspect every tool name, arguments summary, and output.
+                if (!isUser && message.toolCalls.isNotEmpty()) {
+                    ToolCallsCollapsibleCard(toolCalls = message.toolCalls)
+                    Spacer(Modifier.height(6.dp))
+                }
+
                 // PERF-03: extracted subcomposable. Decoding images lives in
                 // its own remember(dataUrl) scope so streaming-text recomposition
                 // doesn't churn the image bitmaps.
                 // Both roles: user attachments and locally generated images.
                 if (message.imageUris.isNotEmpty()) {
-                    MessageImageStack(imageUris = message.imageUris)
+                    MessageImageStack(
+                        imageUris = message.imageUris,
+                        onRemixImage = onRemixImage,
+                    )
                 }
 
                 // Phase 68 (VMSG-06): own-voice bubble player row — after
@@ -302,21 +341,143 @@ fun MessageBubble(
                             messageKey = message.id,
                         )
                     }
+                } else if (!isUser && message.audioPath != null) {
+                    val isMusicClip = message.audioPath.contains("/musicgen/")
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(
+                                        if (isMusicClip) R.string.creative_badge_music else R.string.creative_badge_voice
+                                    ),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (!voiceFileMissing) {
+                                    val shareCtx = LocalContext.current
+                                    val shareChooserTitle = stringResource(R.string.creative_share_audio)
+                                    IconButton(
+                                        onClick = {
+                                            runCatching {
+                                                val wavFile = File(message.audioPath)
+                                                val uri = FileProvider.getUriForFile(
+                                                    shareCtx,
+                                                    "${shareCtx.packageName}.fileprovider",
+                                                    wavFile,
+                                                )
+                                                val send = Intent(Intent.ACTION_SEND).apply {
+                                                    type = "audio/wav"
+                                                    putExtra(Intent.EXTRA_STREAM, uri)
+                                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                }
+                                                shareCtx.startActivity(Intent.createChooser(send, shareChooserTitle))
+                                            }
+                                        },
+                                        modifier = Modifier.size(32.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.Share,
+                                            contentDescription = shareChooserTitle,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+                            }
+                            VoicePlayerRow(
+                                durationMs = message.audioDurationMs,
+                                isPlaying = isVoicePlaying,
+                                positionMs = voicePositionMs,
+                                fileMissing = voiceFileMissing,
+                                onPlay = onPlayVoice,
+                                onPause = onPauseVoice,
+                                onSeek = onSeekVoice,
+                            )
+                        }
+                    }
                 }
 
                 if (message.content.isNotBlank()) {
                     if (!isUser) {
-                        SelectionContainer {
-                            MarkdownText(
-                                text = message.content + if (isStreaming) "▌" else "",
-                                baseColor = MaterialTheme.colorScheme.onSurface,
-                                fontSize = 16f,
-                                modifier = Modifier.fillMaxWidth(),
-                                codeTheme = codeTheme,
-                                codeFontScale = codeFontScale,
-                                isStreaming = isStreaming,
-                                onCitationClick = citationClick,
-                            )
+                        val (imageCaption, imagePrompt) = remember(message.content, message.imageUris.isNotEmpty()) {
+                            if (message.imageUris.isNotEmpty()) splitGeneratedImageCaption(message.content)
+                            else message.content to null
+                        }
+                        if (imagePrompt != null) {
+                            var showPrompt by remember(message.id) { mutableStateOf(false) }
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = imageCaption,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    TextButton(
+                                        onClick = { showPrompt = !showPrompt },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                        modifier = Modifier.height(30.dp),
+                                    ) {
+                                        Text(
+                                            text = stringResource(
+                                                if (showPrompt) R.string.image_hide_prompt else R.string.image_view_prompt
+                                            ),
+                                            style = MaterialTheme.typography.labelMedium,
+                                        )
+                                    }
+                                }
+                                AnimatedVisibility(
+                                    visible = showPrompt,
+                                    enter = expandVertically(),
+                                    exit = shrinkVertically(),
+                                ) {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                                    ) {
+                                        SelectionContainer {
+                                            Text(
+                                                text = imagePrompt,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.padding(10.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            SelectionContainer {
+                                MarkdownText(
+                                    text = message.content + if (isStreaming) "▌" else "",
+                                    baseColor = MaterialTheme.colorScheme.onSurface,
+                                    fontSize = 16f,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    codeTheme = codeTheme,
+                                    codeFontScale = codeFontScale,
+                                    isStreaming = isStreaming,
+                                    onCitationClick = citationClick,
+                                )
+                            }
                         }
                     } else {
                         SelectionContainer {
@@ -492,67 +653,134 @@ fun MessageBubble(
             )
         }
 
-        // Edit (user turns)
-        if (isUser && onEdit != null && !isStreaming) {
-            androidx.compose.material3.IconButton(onClick = onEdit, modifier = Modifier.size(32.dp)) {
-                androidx.compose.material3.Icon(
-                    androidx.compose.material.icons.Icons.Filled.Edit,
-                    contentDescription = androidx.compose.ui.res.stringResource(com.warped.R.string.cd_edit_message),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(16.dp)
-                )
-            }
-        }
-        // Stats + read-aloud + regenerate below the bubble
-        val canSpeak = !isUser && !isStreaming && onToggleSpeak != null && message.content.isNotBlank()
-        if (!isUser && (!message.stats.isNullOrBlank() || canSpeak || onRegenerate != null || onReport != null)) {
-            androidx.compose.foundation.layout.Row(verticalAlignment = Alignment.CenterVertically) {
-                if (onReport != null && !isStreaming) {
-                    androidx.compose.material3.IconButton(onClick = onReport, modifier = Modifier.size(32.dp)) {
-                        androidx.compose.material3.Icon(
-                            androidx.compose.material.icons.Icons.Outlined.Flag,
-                            contentDescription = androidx.compose.ui.res.stringResource(com.warped.R.string.cd_report_content),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-                if (onRegenerate != null && !isStreaming) {
-                    androidx.compose.material3.IconButton(onClick = onRegenerate, modifier = Modifier.size(32.dp)) {
-                        androidx.compose.material3.Icon(
-                            androidx.compose.material.icons.Icons.Filled.Refresh,
-                            contentDescription = androidx.compose.ui.res.stringResource(com.warped.R.string.cd_regenerate),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-                if (canSpeak) {
-                    androidx.compose.material3.IconButton(
-                        onClick = { onToggleSpeak?.invoke() },
+        val actionScope = rememberCoroutineScope()
+        var copiedRecently by remember(message.id) { mutableStateOf(false) }
+
+        // User message actions: Copy + Edit
+        if (isUser && !isStreaming && (message.content.isNotBlank() || onEdit != null)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (message.content.isNotBlank()) {
+                    IconButton(
+                        onClick = {
+                            clipboardManager.setText(AnnotatedString(message.content))
+                            copiedRecently = true
+                            actionScope.launch {
+                                delay(1500)
+                                copiedRecently = false
+                            }
+                        },
                         modifier = Modifier.size(32.dp)
                     ) {
-                        androidx.compose.material3.Icon(
-                            imageVector = if (isSpeaking) {
-                                androidx.compose.material.icons.Icons.Filled.Stop
-                            } else {
-                                androidx.compose.material.icons.Icons.AutoMirrored.Filled.VolumeUp
-                            },
-                            contentDescription = androidx.compose.ui.res.stringResource(
-                                if (isSpeaking) com.warped.R.string.cd_stop_reading else com.warped.R.string.cd_read_aloud
-                            ),
-                            tint = if (isSpeaking) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
+                        Icon(
+                            imageVector = if (copiedRecently) Icons.Filled.Check else Icons.Filled.ContentCopy,
+                            contentDescription = stringResource(R.string.cd_copy_message),
+                            tint = if (copiedRecently) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
                         )
+                    }
+                }
+                if (onEdit != null) {
+                    IconButton(onClick = onEdit, modifier = Modifier.size(32.dp)) {
+                        Icon(
+                            Icons.Filled.Edit,
+                            contentDescription = stringResource(R.string.cd_edit_message),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+        }
+        // Assistant action bar (ChatGPT / Claude / Gemini style): Copy · Read aloud · Regenerate · Share · Report + stats
+        val canSpeak = !isUser && !isStreaming && onToggleSpeak != null && message.content.isNotBlank()
+        val hasAssistantText = !isUser && !isStreaming && message.content.isNotBlank()
+        if (!isUser && (!message.stats.isNullOrBlank() || hasAssistantText || canSpeak || onRegenerate != null || onReport != null)) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    if (hasAssistantText) {
+                        IconButton(
+                            onClick = {
+                                clipboardManager.setText(AnnotatedString(message.content))
+                                copiedRecently = true
+                                actionScope.launch {
+                                    delay(1500)
+                                    copiedRecently = false
+                                }
+                            },
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (copiedRecently) Icons.Filled.Check else Icons.Filled.ContentCopy,
+                                contentDescription = stringResource(R.string.cd_copy_message),
+                                tint = if (copiedRecently) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                    }
+                    if (canSpeak) {
+                        IconButton(
+                            onClick = onToggleSpeak,
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isSpeaking) Icons.Filled.Stop else Icons.AutoMirrored.Filled.VolumeUp,
+                                contentDescription = stringResource(
+                                    if (isSpeaking) R.string.cd_stop_reading else R.string.cd_read_aloud
+                                ),
+                                tint = if (isSpeaking) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                    if (onRegenerate != null && !isStreaming) {
+                        IconButton(onClick = onRegenerate, modifier = Modifier.size(34.dp)) {
+                            Icon(
+                                Icons.Filled.Refresh,
+                                contentDescription = stringResource(R.string.cd_regenerate),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                    if (hasAssistantText) {
+                        IconButton(
+                            onClick = {
+                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, message.content)
+                                }
+                                context.startActivity(Intent.createChooser(sendIntent, null))
+                            },
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                Icons.Filled.Share,
+                                contentDescription = stringResource(R.string.cd_share_message),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                    }
+                    if (onReport != null && !isStreaming) {
+                        IconButton(onClick = onReport, modifier = Modifier.size(34.dp)) {
+                            Icon(
+                                Icons.Outlined.Flag,
+                                contentDescription = stringResource(R.string.cd_report_content),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
                     }
                 }
                 if (!message.stats.isNullOrBlank()) {
                     Text(
                         text = message.stats,
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontStyle = FontStyle.Italic,
-                        modifier = Modifier.padding(bottom = 4.dp)
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                        modifier = Modifier.padding(start = 6.dp, bottom = 2.dp)
                     )
                 }
             }
@@ -747,39 +975,59 @@ private fun decodeSampledBitmap(bytes: ByteArray, maxDimension: Int): android.gr
     } catch (_: Exception) { null }
 }
 
+/**
+ * Splits a generated-image assistant message into its clean display caption
+ * and the optional technical prompt block (`Prompt: ...`) so the prompt stays
+ * collapsed behind a "View prompt" toggle by default while preserving the full
+ * persisted content for Regenerate and follow-up chat context.
+ */
+internal fun splitGeneratedImageCaption(content: String): Pair<String, String?> {
+    val marker = "\n\nPrompt: "
+    val idx = content.indexOf(marker)
+    if (idx >= 0) {
+        val caption = content.substring(0, idx).trim()
+        val prompt = content.substring(idx + marker.length).trim()
+        if (caption.isNotEmpty() && prompt.isNotEmpty()) return caption to prompt
+    }
+    val singleMarker = "\nPrompt: "
+    val idx2 = content.indexOf(singleMarker)
+    if (idx2 >= 0) {
+        val caption = content.substring(0, idx2).trim()
+        val prompt = content.substring(idx2 + singleMarker.length).trim()
+        if (caption.isNotEmpty() && prompt.isNotEmpty()) return caption to prompt
+    }
+    return content to null
+}
+
 @Composable
-private fun MessageImageStack(imageUris: List<String>) {    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+private fun MessageImageStack(
+    imageUris: List<String>,
+    onRemixImage: ((Uri) -> Unit)? = null,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         imageUris.forEach { dataUrl ->
             var showFullImage by remember { mutableStateOf(false) }
-            val bitmap = remember(dataUrl) {
-                try {
-                    val base64 = dataUrl.substringAfter("base64,")
-                    val bytes = Base64.decode(base64, Base64.DEFAULT)
-                    decodeSampledBitmap(bytes, MAX_MESSAGE_IMAGE_DIMENSION_PX)
-                } catch (_: Exception) { null }
-            }
-            if (showFullImage) {
-                WarpedAlertDialog(
-                    onDismissRequest = { showFullImage = false },
-                    confirmButton = {},
-                    dismissButton = {
-                        TextButton(onClick = { showFullImage = false }) {
-                            Icon(
-                                imageVector = Icons.Filled.Close,
-                                contentDescription = stringResource(R.string.cd_close),
-                                tint = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                    },
-                    text = {
-                        bitmap?.let {
-                            Image(
-                                bitmap = it.asImageBitmap(),
-                                contentDescription = stringResource(R.string.cd_full_image),
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
+            val bitmap by produceState<Bitmap?>(initialValue = null, dataUrl) {
+                value = withContext(Dispatchers.Default) {
+                    try {
+                        val base64 = dataUrl.substringAfter("base64,")
+                        val bytes = Base64.decode(base64, Base64.DEFAULT)
+                        decodeSampledBitmap(bytes, MAX_MESSAGE_IMAGE_DIMENSION_PX)
+                    } catch (_: Exception) {
+                        null
                     }
+                }
+            }
+            if (showFullImage && bitmap != null) {
+                FullscreenImageViewer(
+                    bitmap = bitmap!!,
+                    onDismiss = { showFullImage = false },
+                    onRemix = if (onRemixImage != null) {
+                        { uri ->
+                            showFullImage = false
+                            onRemixImage(uri)
+                        }
+                    } else null,
                 )
             }
             bitmap?.let {
@@ -799,6 +1047,194 @@ private fun MessageImageStack(imageUris: List<String>) {    Column(verticalArran
             }
         }
         Spacer(Modifier.height(6.dp))
+    }
+}
+
+@Composable
+private fun FullscreenImageViewer(
+    bitmap: Bitmap,
+    onDismiss: () -> Unit,
+    onRemix: ((Uri) -> Unit)? = null,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val savedMsg = stringResource(R.string.image_saved_gallery)
+    var scale by remember { mutableFloatStateOf(1f) }
+    var offset by remember { mutableStateOf(Offset.Zero) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.96f))
+                .systemBarsPadding(),
+        ) {
+            Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = stringResource(R.string.cd_full_image),
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        detectTransformGestures { _, pan, zoom, _ ->
+                            val nextScale = (scale * zoom).coerceIn(1f, 4f)
+                            scale = nextScale
+                            offset = if (nextScale > 1f) offset + pan else Offset.Zero
+                        }
+                    }
+                    .pointerInput(Unit) {
+                        detectTapGestures(
+                            onDoubleTap = {
+                                if (scale > 1.05f) {
+                                    scale = 1f
+                                    offset = Offset.Zero
+                                } else {
+                                    scale = 2.2f
+                                }
+                            },
+                        )
+                    }
+                    .graphicsLayer(
+                        scaleX = scale,
+                        scaleY = scale,
+                        translationX = offset.x,
+                        translationY = offset.y,
+                    ),
+            )
+
+            // Top-right close button
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(16.dp)
+                    .size(44.dp)
+                    .background(Color.White.copy(alpha = 0.14f), CircleShape),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = stringResource(R.string.cd_close),
+                    tint = Color.White,
+                )
+            }
+
+            // Bottom floating glass action bar: Save · Share · Remix
+            Surface(
+                color = Color(0xFF1F1F23).copy(alpha = 0.92f),
+                shape = RoundedCornerShape(28.dp),
+                tonalElevation = 4.dp,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 20.dp, vertical = 20.dp),
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                ) {
+                    TextButton(
+                        onClick = {
+                            scope.launch {
+                                val ok = withContext(Dispatchers.IO) { saveBitmapToGallery(context, bitmap) }
+                                if (ok) Toast.makeText(context, savedMsg, Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                    ) {
+                        Icon(
+                            Icons.Filled.Download,
+                            contentDescription = stringResource(R.string.cd_save_image),
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.image_save_gallery), color = Color.White)
+                    }
+                    TextButton(
+                        onClick = {
+                            scope.launch {
+                                val uri = withContext(Dispatchers.IO) { writeBitmapToShareCache(context, bitmap) }
+                                if (uri != null) {
+                                    val intent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "image/png"
+                                        putExtra(Intent.EXTRA_STREAM, uri)
+                                        clipData = android.content.ClipData.newRawUri(null, uri)
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    context.startActivity(Intent.createChooser(intent, null))
+                                }
+                            }
+                        },
+                    ) {
+                        Icon(
+                            Icons.Filled.Share,
+                            contentDescription = stringResource(R.string.cd_share_image),
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.image_share_action), color = Color.White)
+                    }
+                    if (onRemix != null) {
+                        TextButton(
+                            onClick = {
+                                scope.launch {
+                                    val uri = withContext(Dispatchers.IO) { writeBitmapToShareCache(context, bitmap) }
+                                    if (uri != null) onRemix(uri)
+                                }
+                            },
+                        ) {
+                            Icon(
+                                Icons.Filled.AutoAwesome,
+                                contentDescription = stringResource(R.string.cd_remix_image),
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.image_remix_action), color = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun saveBitmapToGallery(context: Context, bitmap: Bitmap): Boolean {
+    return try {
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, "warped_${System.currentTimeMillis()}.png")
+            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Warped")
+            }
+        }
+        val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            ?: return false
+        context.contentResolver.openOutputStream(uri)?.use { out ->
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+        }
+        true
+    } catch (_: Exception) {
+        false
+    }
+}
+
+private fun writeBitmapToShareCache(context: Context, bitmap: Bitmap): Uri? {
+    return try {
+        val dir = File(context.cacheDir, "shared").apply { mkdirs() }
+        // Keep cache small by trimming older temp files
+        dir.listFiles()?.sortedByDescending { it.lastModified() }?.drop(10)?.forEach { it.delete() }
+        val file = File(dir, "warped_${System.currentTimeMillis()}.png")
+        FileOutputStream(file).use { out -> bitmap.compress(Bitmap.CompressFormat.PNG, 100, out) }
+        FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+    } catch (_: Exception) {
+        null
     }
 }
 
@@ -822,8 +1258,8 @@ fun VoicePlayerRow(
     fileMissing: Boolean,
     onPlay: () -> Unit,
     onPause: () -> Unit,
-    onSeek: (Int) -> Unit = {},
     modifier: Modifier = Modifier,
+    onSeek: (Int) -> Unit = {},
 ) {
     if (fileMissing) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -990,6 +1426,114 @@ private fun VoiceTranscriptCaption(
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.primary,
             )
+        }
+    }
+}
+
+@Composable
+private fun ToolCallsCollapsibleCard(
+    toolCalls: List<com.warped.domain.model.ToolCallRecord>,
+) {
+    var expanded by remember(toolCalls) { mutableStateOf(false) }
+    val distinctNames = remember(toolCalls) {
+        toolCalls.map { it.toolName }.distinct().take(3).joinToString(", ")
+    }
+    val headerLabel = if (toolCalls.size == 1) {
+        "Usó 1 herramienta · $distinctNames"
+    } else {
+        "Usó ${toolCalls.size} herramientas · $distinctNames"
+    }
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded }
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Build,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.tertiary,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = headerLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Icon(
+                    imageVector = if (expanded) Icons.Filled.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically(),
+                exit = shrinkVertically(),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    toolCalls.forEach { call ->
+                        Surface(
+                            color = if (call.failed) {
+                                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainer
+                            },
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp)) {
+                                Text(
+                                    text = call.displayTitle.ifBlank { call.toolName },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (call.failed) {
+                                        MaterialTheme.colorScheme.onErrorContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                )
+                                if (call.argumentsSummary.isNotBlank()) {
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = call.argumentsSummary,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (call.resultSummary.isNotBlank()) {
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        text = call.resultSummary,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 3,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

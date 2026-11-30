@@ -3,9 +3,9 @@ package com.warped.ui.chat
 import timber.log.Timber
 
 private val TAG_STRIP_REGEX =
-    Regex("<[/]?think>|<[/]?channel\\|?>", setOf(RegexOption.IGNORE_CASE))
+    Regex("<[/]?think>|<\\|?channel\\|?>", setOf(RegexOption.IGNORE_CASE))
 private val CHANNEL_REGEX = Regex(
-    "<channel\\|>([\\s\\S]*?)<\\|channel>",
+    "(?:<\\|channel>(?:thought\\r?\\n?)?([\\s\\S]*?)<channel\\|>|<channel\\|>([\\s\\S]*?)<\\|channel>)",
     setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE),
 )
 private val THINK_PAIR_REGEX = Regex(
@@ -53,7 +53,7 @@ internal fun parseThinkBlocks(
     // Note: "</think>" does NOT contain "<think" ('<' is followed by '/'),
     // so the orphan close needs its own check.
     val hasMarker = "<think" in lower || "</think" in lower || "<channel" in lower ||
-        "[thought" in lower
+        "<|channel" in lower || "[thought" in lower
     if (live && modelThinks && !hasMarker) {
         return if (enabled) {
             Pair("", raw.trim())
@@ -92,7 +92,10 @@ internal fun parseThinkBlocks(
     val reasoning = StringBuilder()
     var clean = input
 
-    CHANNEL_REGEX.findAll(clean).forEach { m -> reasoning.append(m.groupValues[1].trim()).append("\n") }
+    CHANNEL_REGEX.findAll(clean).forEach { m ->
+        val inner = (m.groupValues[1].ifEmpty { m.groupValues[2] }).trim()
+        if (inner.isNotEmpty()) reasoning.append(inner).append("\n")
+    }
     clean = CHANNEL_REGEX.replace(clean, "")
 
     THINK_PAIR_REGEX.findAll(clean).forEach { m -> reasoning.append(m.groupValues[1].trim()).append("\n") }

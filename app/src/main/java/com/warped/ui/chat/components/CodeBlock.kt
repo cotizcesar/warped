@@ -170,35 +170,23 @@ fun CodeBlock(
     val punctuationTarget = Color(variant[TokenType.PUNCTUATION]?.argb ?: plainArgb)
     val tagTarget = Color(variant[TokenType.TAG]?.argb ?: plainArgb)
 
-    // ── Animate each token type's color ───────────────────────
-    val keywordColor by animateColorAsState(keywordTarget, animationSpec = tween(400, easing = FastOutSlowInEasing))
-    val stringColor by animateColorAsState(stringTarget, animationSpec = tween(400, easing = FastOutSlowInEasing))
-    val commentColor by animateColorAsState(commentTarget, animationSpec = tween(400, easing = FastOutSlowInEasing))
-    val numberColor by animateColorAsState(numberTarget, animationSpec = tween(400, easing = FastOutSlowInEasing))
-    val functionColor by animateColorAsState(functionTarget, animationSpec = tween(400, easing = FastOutSlowInEasing))
-    val typeColor by animateColorAsState(typeTarget, animationSpec = tween(400, easing = FastOutSlowInEasing))
-    val operatorColor by animateColorAsState(operatorTarget, animationSpec = tween(400, easing = FastOutSlowInEasing))
-    val propertyColor by animateColorAsState(propertyTarget, animationSpec = tween(400, easing = FastOutSlowInEasing))
-    val constantColor by animateColorAsState(constantTarget, animationSpec = tween(400, easing = FastOutSlowInEasing))
-    val punctuationColor by animateColorAsState(punctuationTarget, animationSpec = tween(400, easing = FastOutSlowInEasing))
-    val tagColor by animateColorAsState(tagTarget, animationSpec = tween(400, easing = FastOutSlowInEasing))
-    val plainAnimatedColor by animateColorAsState(plainColor, animationSpec = tween(400, easing = FastOutSlowInEasing))
-
-    val tokenColorMap: Map<TokenType, Color> = mapOf(
-        TokenType.KEYWORD to keywordColor,
-        TokenType.STRING to stringColor,
-        TokenType.COMMENT to commentColor,
-        TokenType.NUMBER to numberColor,
-        TokenType.FUNCTION to functionColor,
-        TokenType.TYPE to typeColor,
-        TokenType.OPERATOR to operatorColor,
-        TokenType.PROPERTY to propertyColor,
-        TokenType.CONSTANT to constantColor,
-        TokenType.PUNCTUATION to punctuationColor,
-        TokenType.TAG to tagColor,
-        TokenType.PLAIN to plainAnimatedColor,
-        TokenType.BACKGROUND to bgCode,
-    )
+    val tokenColorMap: Map<TokenType, Color> = remember(variant, plainArgb, bgCode) {
+        mapOf(
+            TokenType.KEYWORD to keywordTarget,
+            TokenType.STRING to stringTarget,
+            TokenType.COMMENT to commentTarget,
+            TokenType.NUMBER to numberTarget,
+            TokenType.FUNCTION to functionTarget,
+            TokenType.TYPE to typeTarget,
+            TokenType.OPERATOR to operatorTarget,
+            TokenType.PROPERTY to propertyTarget,
+            TokenType.CONSTANT to constantTarget,
+            TokenType.PUNCTUATION to punctuationTarget,
+            TokenType.TAG to tagTarget,
+            TokenType.PLAIN to plainColor,
+            TokenType.BACKGROUND to bgCode,
+        )
+    }
 
     // ── Build annotated string from tokens ───────────────────
     val annotated = remember(tokens, tokenColorMap, codeFontSize, code) {
@@ -232,7 +220,7 @@ fun CodeBlock(
     }
 
     // ── Rendering ────────────────────────────────────────────
-    val lineCount = code.lines().size
+    val lineCount = remember(code) { if (code.isEmpty()) 0 else code.count { it == '\n' } + 1 }
     val needsCollapse = lineCount >= 15
     var expanded by remember { mutableStateOf(false) }
 
@@ -549,25 +537,26 @@ private fun LineNumberGutter(
     bgCode: Color,
     lineHeight: androidx.compose.ui.unit.TextUnit,
 ) {
-    if (code.isBlank()) return
-
-    Column(
+    if (code.isBlank() || lineCount <= 0) return
+    val numbersText = remember(lineCount) {
+        buildString(lineCount * 4) {
+            for (i in 1..lineCount) {
+                if (i > 1) append('\n')
+                append(i)
+            }
+        }
+    }
+    Text(
+        text = numbersText,
+        fontSize = 12.sp,
+        fontFamily = FontFamily.Monospace,
+        fontWeight = FontWeight.Normal,
+        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f),
+        lineHeight = lineHeight,
+        textAlign = TextAlign.End,
         modifier = Modifier
             .width(32.dp)
             .background(bgCode)
             .padding(end = 4.dp),
-        horizontalAlignment = Alignment.End,
-    ) {
-        code.lines().forEachIndexed { index, _ ->
-            Text(
-                text = "${index + 1}",
-                fontSize = 12.sp,
-                fontFamily = FontFamily.Monospace,
-                fontWeight = FontWeight.Normal,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f),
-                lineHeight = lineHeight,
-                textAlign = TextAlign.End,
-            )
-        }
-    }
+    )
 }

@@ -298,29 +298,36 @@ internal fun OgThumb(
     onError: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    var loaded by remember(imageUrl) { mutableStateOf(false) }
     Box(
         modifier = modifier
             .size(48.dp)
             .clip(MaterialTheme.shapes.small),
     ) {
-        val pulse by rememberInfiniteTransition(label = "ogThumbShimmer").animateFloat(
-            initialValue = 0.35f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 900),
-                repeatMode = RepeatMode.Reverse,
-            ),
-            label = "ogThumbPulse",
-        )
-        Box(
-            Modifier
-                .matchParentSize()
-                .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = pulse)),
-        )
+        if (!loaded) {
+            val pulse by rememberInfiniteTransition(label = "ogThumbShimmer").animateFloat(
+                initialValue = 0.35f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 900),
+                    repeatMode = RepeatMode.Reverse,
+                ),
+                label = "ogThumbPulse",
+            )
+            Box(
+                Modifier
+                    .matchParentSize()
+                    .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = pulse)),
+            )
+        }
         AsyncImage(
             model = imageUrl,
             contentDescription = contentDescription,
-            onError = { onError() },
+            onSuccess = { loaded = true },
+            onError = {
+                loaded = true
+                onError()
+            },
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize(),
         )

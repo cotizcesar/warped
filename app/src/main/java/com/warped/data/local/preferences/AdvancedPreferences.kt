@@ -2,9 +2,11 @@ package com.warped.data.local.preferences
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -18,10 +20,14 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.serialization.builtins.serializer
 import timber.log.Timber
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 
-private val Context.advancedPreferencesStore: DataStore<Preferences> by preferencesDataStore(name = "advanced_preferences")
+private val Context.advancedPreferencesStore: DataStore<Preferences> by preferencesDataStore(
+    name = "advanced_preferences",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+)
 
 @Singleton
 class AdvancedPreferences @Inject constructor(
@@ -36,18 +42,36 @@ class AdvancedPreferences @Inject constructor(
         val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
         val KEY_DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
         val KEY_PERSONAS = stringPreferencesKey("personas_json")
+        val KEY_IMAGE_QUALITY = stringPreferencesKey("image_quality")
+        val KEY_IMAGE_ASPECT_RATIO = stringPreferencesKey("image_aspect_ratio")
+        val KEY_VOICE_QUALITY = stringPreferencesKey("voice_quality")
+        val KEY_MUSIC_QUALITY = stringPreferencesKey("music_quality")
+        val KEY_ACTIVE_IMAGE_BUNDLE = stringPreferencesKey("active_image_bundle")
+        val KEY_ACTIVE_VOICE_BUNDLE = stringPreferencesKey("active_voice_bundle")
+        val KEY_ACTIVE_VOICE_STYLE = stringPreferencesKey("active_voice_style")
+        val KEY_ACTIVE_MUSIC_BUNDLE = stringPreferencesKey("active_music_bundle")
+        val KEY_REQUIRE_TOOL_CONFIRMATION = booleanPreferencesKey("require_tool_confirmation")
+        val KEY_CLIPBOARD_TOOLS_ENABLED = booleanPreferencesKey("clipboard_tools_enabled")
+        val KEY_WEB_SEARCH_PROVIDER = stringPreferencesKey("web_search_provider")
+        val KEY_SEARXNG_BASE_URL = stringPreferencesKey("searxng_base_url")
+        val KEY_BRAVE_API_KEY = stringPreferencesKey("brave_search_api_key")
         const val DEFAULT_CACHE_MAX_SIZE_BYTES: Long = 500L * 1024L * 1024L
         const val MIN_CACHE_MAX_SIZE_BYTES: Long = 50L * 1024L * 1024L
+        val VALID_SYNTAX_THEME_KEYS = setOf("monokai", "one_dark", "github", "dracula")
     }
+
+    private val migrationAttempted = AtomicBoolean(false)
 
     /**
      * Perform a one-time migration from legacy CodeTheme enum names
-     * to SyntaxTheme keys. Safe to call multiple times — only writes
-     * when a legacy value is detected in the DataStore.
+     * to SyntaxTheme keys. Preserves valid lowercase SyntaxTheme keys
+     * and only writes when a legacy value is detected.
      */
     suspend fun migrateCodeThemeIfNeeded() {
+        if (!migrationAttempted.compareAndSet(false, true)) return
         context.advancedPreferencesStore.edit { prefs ->
             val stored = prefs[KEY_CODE_THEME] ?: return@edit
+            if (stored in VALID_SYNTAX_THEME_KEYS) return@edit
             val migrated = migrateCodeTheme(stored)
             if (migrated.key != stored) {
                 prefs[KEY_CODE_THEME] = migrated.key
@@ -56,11 +80,10 @@ class AdvancedPreferences @Inject constructor(
     }
 
     private fun migrateCodeTheme(oldName: String): SyntaxTheme = when (oldName) {
-        "MONOKAI" -> SyntaxTheme.MONOKAI
-        "DRACULA" -> SyntaxTheme.DRACULA
-        "NORD" -> SyntaxTheme.ONE_DARK
-        "ONE_DARK" -> SyntaxTheme.ONE_DARK
-        "GITHUB" -> SyntaxTheme.GITHUB
+        "monokai", "MONOKAI" -> SyntaxTheme.MONOKAI
+        "dracula", "DRACULA" -> SyntaxTheme.DRACULA
+        "NORD", "one_dark", "ONE_DARK" -> SyntaxTheme.ONE_DARK
+        "github", "GITHUB" -> SyntaxTheme.GITHUB
         "SOLARIZED_DARK" -> SyntaxTheme.MONOKAI
         else -> {
             Timber.w("AdvancedPreferences: unrecognized legacy CodeTheme name '%s' — defaulting to Monokai", oldName)
@@ -96,6 +119,7 @@ class AdvancedPreferences @Inject constructor(
     }
 
     suspend fun setCodeFontScale(scale: Float) {
+        if (!scale.isFinite()) return
         context.advancedPreferencesStore.edit { prefs ->
             prefs[KEY_CODE_FONT_SCALE] = scale.coerceIn(0.8f, 1.5f)
         }
@@ -170,6 +194,151 @@ class AdvancedPreferences @Inject constructor(
     suspend fun deletePersona(name: String) {
         context.advancedPreferencesStore.edit { prefs ->
             prefs[KEY_PERSONAS] = encodePersonas(decodePersonas(prefs[KEY_PERSONAS]).filter { it.first != name })
+        }
+    }
+
+    /** On-device image generation quality preset (1 / 2 / 4 Euler Ancestral steps). */
+    val imageQuality: Flow<com.warped.data.local.imagegen.ImageQuality> =
+        context.advancedPreferencesStore.data.map { prefs ->
+            com.warped.data.local.imagegen.ImageQuality.fromKey(prefs[KEY_IMAGE_QUALITY])
+        }.distinctUntilChanged()
+
+    suspend fun setImageQuality(quality: com.warped.data.local.imagegen.ImageQuality) {
+        context.advancedPreferencesStore.edit { prefs ->
+            prefs[KEY_IMAGE_QUALITY] = quality.key
+        }
+    }
+
+    /** Output aspect ratio for GGML image generation models (1:1, 2:3 portrait, 3:2 landscape). */
+    val imageAspectRatio: Flow<com.warped.data.local.imagegen.ImageAspectRatio> =
+        context.advancedPreferencesStore.data.map { prefs ->
+            com.warped.data.local.imagegen.ImageAspectRatio.fromKey(prefs[KEY_IMAGE_ASPECT_RATIO])
+        }.distinctUntilChanged()
+
+    suspend fun setImageAspectRatio(ratio: com.warped.data.local.imagegen.ImageAspectRatio) {
+        context.advancedPreferencesStore.edit { prefs ->
+            prefs[KEY_IMAGE_ASPECT_RATIO] = ratio.key
+        }
+    }
+
+    /** On-device neural voice synthesis quality tier (`fast` / `balanced` / `studio`). */
+    val voiceQuality: Flow<String> = context.advancedPreferencesStore.data.map { prefs ->
+        prefs[KEY_VOICE_QUALITY] ?: "studio"
+    }.distinctUntilChanged()
+
+    suspend fun setVoiceQuality(key: String) {
+        context.advancedPreferencesStore.edit { prefs ->
+            prefs[KEY_VOICE_QUALITY] = key
+        }
+    }
+
+    /** On-device neural music generation quality tier (`fast` / `balanced` / `studio`). */
+    val musicQuality: Flow<String> = context.advancedPreferencesStore.data.map { prefs ->
+        prefs[KEY_MUSIC_QUALITY] ?: "studio"
+    }.distinctUntilChanged()
+
+    suspend fun setMusicQuality(key: String) {
+        context.advancedPreferencesStore.edit { prefs ->
+            prefs[KEY_MUSIC_QUALITY] = key
+        }
+    }
+
+    /** Selected on-device image generation bundle ID. */
+    val activeImageBundleId: Flow<String> = context.advancedPreferencesStore.data.map { prefs ->
+        prefs[KEY_ACTIVE_IMAGE_BUNDLE] ?: com.warped.data.local.imagegen.ImageBundles.SD_TURBO.id
+    }.distinctUntilChanged()
+
+    suspend fun setActiveImageBundleId(bundleId: String) {
+        context.advancedPreferencesStore.edit { prefs ->
+            prefs[KEY_ACTIVE_IMAGE_BUNDLE] = bundleId
+        }
+    }
+
+    /** Selected on-device neural voice synthesis bundle ID. */
+    val activeVoiceBundleId: Flow<String> = context.advancedPreferencesStore.data.map { prefs ->
+        prefs[KEY_ACTIVE_VOICE_BUNDLE] ?: "supertonic-2"
+    }.distinctUntilChanged()
+
+    suspend fun setActiveVoiceBundleId(bundleId: String) {
+        context.advancedPreferencesStore.edit { prefs ->
+            prefs[KEY_ACTIVE_VOICE_BUNDLE] = bundleId
+        }
+    }
+
+    /** Selected neural voice speaker/style ID (e.g., F1..F5, M1..M5). */
+    val activeVoiceStyleId: Flow<String> = context.advancedPreferencesStore.data.map { prefs ->
+        prefs[KEY_ACTIVE_VOICE_STYLE] ?: "F1"
+    }.distinctUntilChanged()
+
+    suspend fun setActiveVoiceStyleId(styleId: String) {
+        context.advancedPreferencesStore.edit { prefs ->
+            prefs[KEY_ACTIVE_VOICE_STYLE] = styleId
+        }
+    }
+
+    /** Selected on-device music generation bundle ID. */
+    val activeMusicBundleId: Flow<String> = context.advancedPreferencesStore.data.map { prefs ->
+        prefs[KEY_ACTIVE_MUSIC_BUNDLE] ?: "musicgen-small-q4"
+    }.distinctUntilChanged()
+
+    suspend fun setActiveMusicBundleId(bundleId: String) {
+        context.advancedPreferencesStore.edit { prefs ->
+            prefs[KEY_ACTIVE_MUSIC_BUNDLE] = bundleId
+        }
+    }
+
+    /** Ask user before executing ACTION tools (alarms, calendar, memory write, clipboard, MCP). */
+    val requireToolConfirmation: Flow<Boolean> = context.advancedPreferencesStore.data.map { prefs ->
+        prefs[KEY_REQUIRE_TOOL_CONFIRMATION] ?: true
+    }.distinctUntilChanged()
+
+    suspend fun setRequireToolConfirmation(required: Boolean) {
+        context.advancedPreferencesStore.edit { prefs ->
+            prefs[KEY_REQUIRE_TOOL_CONFIRMATION] = required
+        }
+    }
+
+    /** Opt-in gate for clipboard tools (`read_clipboard`, `copy_to_clipboard`). Off by default. */
+    val clipboardToolsEnabled: Flow<Boolean> = context.advancedPreferencesStore.data.map { prefs ->
+        prefs[KEY_CLIPBOARD_TOOLS_ENABLED] ?: false
+    }.distinctUntilChanged()
+
+    suspend fun setClipboardToolsEnabled(enabled: Boolean) {
+        context.advancedPreferencesStore.edit { prefs ->
+            prefs[KEY_CLIPBOARD_TOOLS_ENABLED] = enabled
+        }
+    }
+
+    /** Selected web search backend: "ddg" (default), "searxng", or "brave". */
+    val webSearchProvider: Flow<String> = context.advancedPreferencesStore.data.map { prefs ->
+        prefs[KEY_WEB_SEARCH_PROVIDER]?.takeIf { it in setOf("ddg", "searxng", "brave") } ?: "ddg"
+    }.distinctUntilChanged()
+
+    suspend fun setWebSearchProvider(provider: String) {
+        val normalized = provider.lowercase().takeIf { it in setOf("ddg", "searxng", "brave") } ?: "ddg"
+        context.advancedPreferencesStore.edit { prefs ->
+            prefs[KEY_WEB_SEARCH_PROVIDER] = normalized
+        }
+    }
+
+    val searxngBaseUrl: Flow<String> = context.advancedPreferencesStore.data.map { prefs ->
+        prefs[KEY_SEARXNG_BASE_URL] ?: ""
+    }.distinctUntilChanged()
+
+    suspend fun setSearxngBaseUrl(url: String) {
+        // Keep user's typed slashes intact while editing; MultiProviderWebSearchClient trims trailing '/' at request time.
+        context.advancedPreferencesStore.edit { prefs ->
+            prefs[KEY_SEARXNG_BASE_URL] = url.trim()
+        }
+    }
+
+    val braveSearchApiKey: Flow<String> = context.advancedPreferencesStore.data.map { prefs ->
+        prefs[KEY_BRAVE_API_KEY] ?: ""
+    }.distinctUntilChanged()
+
+    suspend fun setBraveSearchApiKey(apiKey: String) {
+        context.advancedPreferencesStore.edit { prefs ->
+            prefs[KEY_BRAVE_API_KEY] = apiKey.trim()
         }
     }
 }

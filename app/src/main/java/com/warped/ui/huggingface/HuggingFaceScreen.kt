@@ -30,6 +30,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ScaffoldDefaults
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.PrimaryTabRow
@@ -78,13 +81,6 @@ fun HuggingFaceScreen(
     viewModel: CatalogViewModel = hiltViewModel(),
     onNavigateToModels: () -> Unit = {},
 ) {
-    // Curated catalog stays the default tab; search is opt-in.
-    var selectedTab by rememberSaveable { mutableIntStateOf(TAB_CATALOG) }
-    val downloadStates by viewModel.downloadStates.collectAsStateWithLifecycle()
-    val downloadedFileNames by viewModel.downloadedFileNames.collectAsStateWithLifecycle()
-
-    // WR-01: surface activation failures (missing file, chat creation
-    // throw) via Snackbar — same show-then-clear pattern as ModelsScreen.
     val snackbarHostState = remember { SnackbarHostState() }
     val activationError by viewModel.error.collectAsStateWithLifecycle()
     LaunchedEffect(activationError) {
@@ -95,9 +91,6 @@ fun HuggingFaceScreen(
     }
 
     Scaffold(
-        // API-02: explicit system-bars content insets (same as the Scaffold
-        // default) — the catalog list never draws under status/nav bars, in
-        // gesture-nav and 3-button nav alike.
         contentWindowInsets = ScaffoldDefaults.contentWindowInsets,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
@@ -111,26 +104,49 @@ fun HuggingFaceScreen(
             )
         }
     ) { padding ->
-        Column(modifier = Modifier.fillMaxSize().padding(padding)) {
-        PrimaryTabRow(selectedTabIndex = selectedTab) {
-            Tab(
-                selected = selectedTab == TAB_CATALOG,
-                onClick = { selectedTab = TAB_CATALOG },
-                text = { Text(stringResource(R.string.hf_tab_catalog)) },
+        CatalogAndSearchContent(
+            viewModel = viewModel,
+            modifier = Modifier.fillMaxSize().padding(padding),
+        )
+    }
+}
+
+/**
+ * Reusable Catalog + Hugging Face search body embedded directly inside the
+ * Unified Models Hub (no duplicate Scaffold/TopAppBar or nested TabRow).
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun CatalogAndSearchContent(
+    modifier: Modifier = Modifier,
+    viewModel: CatalogViewModel = hiltViewModel(),
+) {
+    var selectedMode by rememberSaveable { mutableIntStateOf(TAB_CATALOG) }
+    val downloadStates by viewModel.downloadStates.collectAsStateWithLifecycle()
+    val downloadedFileNames by viewModel.downloadedFileNames.collectAsStateWithLifecycle()
+
+    Column(modifier = modifier) {
+        SingleChoiceSegmentedButtonRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+        ) {
+            SegmentedButton(
+                selected = selectedMode == TAB_CATALOG,
+                onClick = { selectedMode = TAB_CATALOG },
+                shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                label = { Text(stringResource(R.string.hf_tab_catalog), maxLines = 1, overflow = TextOverflow.Ellipsis) },
             )
-            Tab(
-                selected = selectedTab == TAB_SEARCH,
-                onClick = { selectedTab = TAB_SEARCH },
-                text = { Text(stringResource(R.string.hf_tab_search), maxLines = 1) },
+            SegmentedButton(
+                selected = selectedMode == TAB_SEARCH,
+                onClick = { selectedMode = TAB_SEARCH },
+                shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                label = { Text(stringResource(R.string.hf_tab_search), maxLines = 1, overflow = TextOverflow.Ellipsis) },
             )
         }
-        if (selectedTab == TAB_SEARCH) {
-            // Created on first open of the tab (scoped to this back-stack
-            // entry), so plain catalog visits never hit the network.
+        if (selectedMode == TAB_SEARCH) {
             HfSearchContent(viewModel = hiltViewModel<HfSearchViewModel>())
         } else if (viewModel.models.isEmpty()) {
-            // Zero entries means the bundled asset failed to load (it always
-            // ships at least 1 entry) — render the load-failure copy, no skeleton.
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -143,12 +159,6 @@ fun HuggingFaceScreen(
                 )
             }
         } else {
-            // Smallest-first display order comes from the ViewModel; sections
-            // split downloaded from available within that order. Recommended
-            // entries (curated in the allowlist) get their own top section
-            // with the same cards/actions — excluded below so each model
-            // renders exactly once.
-            // Device-aware: on 2–3 GB phones recommend what can actually load.
             val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
             val (deviceTotalGb, lowRam) = remember {
                 val am = appContext.getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager
@@ -173,62 +183,67 @@ fun HuggingFaceScreen(
                     .fillMaxSize()
                     .padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 12.dp)
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 16.dp)
             ) {
                 if (recommended.isNotEmpty()) {
-                    item(key = "section-recommended") {
+                    item(key = "section-recommended", contentType = "section_header") {
                         CatalogSectionHeader(
                             title = stringResource(R.string.hf_section_recommended),
                             count = recommended.size
                         )
                     }
-                    items(recommended, key = { "rec-${it.name}" }) { entry ->
+                    items(recommended, key = { "rec-${it.name}" }, contentType = { "model_card" }) { entry ->
+                        val downloadId = remember(entry) { viewModel.downloadId(entry) }
                         val onDevice = entry.modelFile in downloadedFileNames
                         CatalogCardItem(
                             entry = entry,
+                            downloadId = downloadId,
+                            downloadState = downloadStates[downloadId],
                             viewModel = viewModel,
-                            downloadStates = downloadStates,
                             isOnDevice = onDevice,
                             onDeleteDownloaded = { viewModel.deleteDownloaded(entry) }
                         )
                     }
                 }
                 if (downloaded.isNotEmpty()) {
-                    item(key = "section-downloaded") {
+                    item(key = "section-downloaded", contentType = "section_header") {
                         CatalogSectionHeader(
                             title = stringResource(R.string.hf_section_downloaded),
                             count = downloaded.size
                         )
                     }
-                    items(downloaded, key = { "dl-${it.name}" }) { entry ->
+                    items(downloaded, key = { "dl-${it.name}" }, contentType = { "model_card" }) { entry ->
+                        val downloadId = remember(entry) { viewModel.downloadId(entry) }
                         CatalogCardItem(
                             entry = entry,
+                            downloadId = downloadId,
+                            downloadState = downloadStates[downloadId],
                             viewModel = viewModel,
-                            downloadStates = downloadStates,
                             isOnDevice = true,
                             onDeleteDownloaded = { viewModel.deleteDownloaded(entry) }
                         )
                     }
                 }
                 if (available.isNotEmpty()) {
-                    item(key = "section-available") {
+                    item(key = "section-available", contentType = "section_header") {
                         CatalogSectionHeader(
                             title = stringResource(R.string.hf_section_available),
                             count = available.size
                         )
                     }
-                    items(available, key = { "av-${it.name}" }) { entry ->
+                    items(available, key = { "av-${it.name}" }, contentType = { "model_card" }) { entry ->
+                        val downloadId = remember(entry) { viewModel.downloadId(entry) }
                         CatalogCardItem(
                             entry = entry,
+                            downloadId = downloadId,
+                            downloadState = downloadStates[downloadId],
                             viewModel = viewModel,
-                            downloadStates = downloadStates,
                             isOnDevice = false
                         )
                     }
                 }
             }
         }
-        } // end Column (tabs)
     }
 }
 
@@ -260,15 +275,15 @@ private fun CatalogSectionHeader(title: String, count: Int) {
 @Composable
 private fun CatalogCardItem(
     entry: AllowlistedModel,
+    downloadId: String,
+    downloadState: DownloadState?,
     viewModel: CatalogViewModel,
-    downloadStates: Map<String, DownloadState>,
     isOnDevice: Boolean,
     onDeleteDownloaded: () -> Unit = {},
 ) {
-    val downloadId = viewModel.downloadId(entry)
     CatalogModelCard(
         entry = entry,
-        downloadState = downloadStates[downloadId],
+        downloadState = downloadState,
         isOnDevice = isOnDevice,
         onDownload = { viewModel.startDownload(entry) },
         onCancel = { viewModel.cancelDownload(downloadId) },
@@ -425,7 +440,7 @@ private fun CatalogModelCard(
                         modifier = Modifier.size(22.dp)
                     )
                 }
-            } else {
+            } else if (activeDownload == null) {
                 CatalogDownloadActions(
                     downloadState = downloadState,
                     downloaded = false,

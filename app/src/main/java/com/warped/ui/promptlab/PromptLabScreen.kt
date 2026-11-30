@@ -178,8 +178,8 @@ private fun InputColumn(
         )
         Spacer(Modifier.height(8.dp))
         Button(
-            onClick = viewModel::run,
-            enabled = !ui.isRunning && ui.selectedTemplateId != null && ui.input.isNotBlank(),
+            onClick = { if (ui.isRunning) viewModel.stop() else viewModel.run() },
+            enabled = ui.isRunning || (ui.selectedTemplateId != null && ui.input.isNotBlank()),
             modifier = Modifier.fillMaxWidth(),
         ) {
             if (ui.isRunning) {
@@ -188,7 +188,7 @@ private fun InputColumn(
                     strokeWidth = 2.dp,
                 )
                 Spacer(Modifier.width(8.dp))
-                Text(stringResource(R.string.running_ellipsis))
+                Text(stringResource(R.string.stop))
             } else {
                 Icon(Icons.Filled.PlayArrow, contentDescription = null)
                 Spacer(Modifier.width(8.dp))

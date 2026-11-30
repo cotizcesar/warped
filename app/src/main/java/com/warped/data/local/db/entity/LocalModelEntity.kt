@@ -2,9 +2,13 @@ package com.warped.data.local.db.entity
 
 import androidx.room.ColumnInfo
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
-@Entity(tableName = "local_models")
+@Entity(
+    tableName = "local_models",
+    indices = [Index(value = ["file_path"], unique = true)]
+)
 data class LocalModelEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     @ColumnInfo(name = "name") val name: String,

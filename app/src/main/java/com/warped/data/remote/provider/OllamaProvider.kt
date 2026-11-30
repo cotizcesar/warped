@@ -62,17 +62,15 @@ class OllamaProvider(
     private val multiUrlFetcher: MultiUrlFetcher? = null,
     private val webPageFetcher: WebPageFetcher? = null,
     private val advancedPreferences: AdvancedPreferences? = null,
+    private val unifiedToolExecutor: com.warped.data.agentic.UnifiedToolExecutor? = null,
 ) : LlmProvider {
     override val type = ProviderType.OLLAMA
     private val json = Json { ignoreUnknownKeys = true }
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(120, TimeUnit.SECONDS)
-        .build()
+    private val client = ProviderHttpClient.newBuilder().build()
 
     private val retrofit = Retrofit.Builder()
-        .baseUrl(baseUrl)
+        .baseUrl(baseUrl.trimEnd('/') + "/")
         .client(client)
         .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
         .build()
@@ -98,37 +96,39 @@ class OllamaProvider(
         // route-a); unarmed turns keep the exact native `/api/chat` path.
         // Compat rounds use the Chat Completions envelope throughout —
         // never the native `tool_name` envelope (Pitfall 6).
-        if (isLoopArmed(request.webOverride)) {
-            // Quick-task (remote-image-carry): compat rounds carry history
-            // images as `image_url` parts (shared K=3 rule).
+        val webArmed = isLoopArmed(request.webOverride)
+        val ddgRepo = ddg
+        val fetchAll = multiUrlFetcher
+        val net = webPageFetcher
+        val armTools = webArmed ||
+            (unifiedToolExecutor != null && ddgRepo != null && fetchAll != null && net != null) ||
+            (!request.documentBlock.isNullOrBlank() && ddgRepo != null && fetchAll != null && net != null)
+        if (armTools && ddgRepo != null && fetchAll != null && net != null) {
             val baseMessages = mapOpenAiHistory(
                 request.messages,
                 includeSystem = true,
                 sanitizeUser = inputSanitizer::sanitize,
                 currentImages = request.images,
             )
-            val ddgRepo = ddg
-            val fetchAll = multiUrlFetcher
-            val net = webPageFetcher
-            if (ddgRepo != null && fetchAll != null && net != null) {
-                with(CompatToolLoop) {
-                    runTurn(
-                        client = client,
-                        json = json,
-                        postUrl = baseUrl.trimEnd('/') + "/v1/chat/completions",
-                        modelId = modelId,
-                        baseMessages = baseMessages,
-                        request = request,
-                        ddg = ddgRepo,
-                        multiUrlFetcher = fetchAll,
-                        webPageFetcher = net,
-                        logTag = "Ollama",
-                        onCallCreated = { currentCall = it },
-                        onCallCleared = { currentCall = null },
-                    )
-                }
-                return@flow
+            with(CompatToolLoop) {
+                runTurn(
+                    client = client,
+                    json = json,
+                    postUrl = ApiUrls.endpoint(baseUrl, ApiUrls.CHAT_COMPLETIONS),
+                    modelId = modelId,
+                    baseMessages = baseMessages,
+                    request = request,
+                    ddg = ddgRepo,
+                    multiUrlFetcher = fetchAll,
+                    webPageFetcher = net,
+                    logTag = "Ollama",
+                    onCallCreated = { currentCall = it },
+                    onCallCleared = { currentCall = null },
+                    unifiedToolExecutor = unifiedToolExecutor,
+                    webToolsEnabled = webArmed,
+                )
             }
+            return@flow
         }
         postNativeTurn(request)
     }.flowOn(Dispatchers.IO)
@@ -187,20 +187,26 @@ class OllamaProvider(
         val kept = HistoryImageCarry.selectKeptUrls(messages)
         val lastIndex = messages.lastIndex
         return messages.mapIndexedNotNull { index, msg ->
-            if (msg.content.isBlank()) return@mapIndexedNotNull null
+            val extra = if (index == lastIndex && msg.role == Role.USER) {
+                currentImages.mapNotNull(::ollamaRawImage)
+            } else emptyList()
+            val combinedImages = (kept[index]?.mapNotNull(::ollamaRawImage).orEmpty() + extra)
+                .distinct().takeIf { it.isNotEmpty() }
+            val effectiveText = if (msg.role == Role.USER) {
+                msg.content.ifBlank { msg.transcript.orEmpty() }
+            } else {
+                msg.content
+            }
+            if (effectiveText.isBlank() && combinedImages == null) return@mapIndexedNotNull null
             if (msg.role == Role.TOOL) {
                 val (role, text) = msg.toProviderText()
                 OllamaMessage(role = role, content = text)
             } else {
-                val content = if (msg.role == Role.USER) inputSanitizer.sanitize(msg.content) else msg.content
-                val extra = if (index == lastIndex && msg.role == Role.USER) {
-                    currentImages.mapNotNull(::ollamaRawImage)
-                } else emptyList()
+                val content = if (msg.role == Role.USER) inputSanitizer.sanitize(effectiveText) else effectiveText
                 OllamaMessage(
                     role = msg.role.name.lowercase(),
                     content = content,
-                    images = (kept[index]?.mapNotNull(::ollamaRawImage).orEmpty() + extra)
-                        .distinct().takeIf { it.isNotEmpty() },
+                    images = combinedImages,
                 )
             }
         }
@@ -224,6 +230,8 @@ class OllamaProvider(
             } else {
                 emit(StreamToken.Error("HTTP ${response.code()}: ${response.message()}"))
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             emit(StreamToken.Error("Connection failed: ${e.message}"))
         }

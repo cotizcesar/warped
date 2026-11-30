@@ -32,7 +32,7 @@ class MainActivity : ComponentActivity() {
         // launch straight into content over windowBackground.
         super.onCreate(savedInstanceState)
         requestNotificationPermissionIfNeeded()
-        handleSharedText(intent)
+        handleSharedText(intent, restored = savedInstanceState != null)
         handleQuickAccess(intent, restored = savedInstanceState != null)
         enableEdgeToEdge()
         setContent {
@@ -50,7 +50,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
-        handleSharedText(intent)
+        setIntent(intent)
+        handleSharedText(intent, restored = false)
         handleQuickAccess(intent, restored = false)
     }
 
@@ -60,8 +61,9 @@ class MainActivity : ComponentActivity() {
     }
 
     /** Text shared from another app (share sheet or text-selection menu) → chat draft. */
-    private fun handleSharedText(intent: android.content.Intent?) {
-        intent ?: return
+    private fun handleSharedText(intent: android.content.Intent?, restored: Boolean) {
+        if (restored || intent == null) return
+        if ((intent.flags and android.content.Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return
         val text = when (intent.action) {
             android.content.Intent.ACTION_SEND ->
                 if (intent.type?.startsWith("text/") == true) {

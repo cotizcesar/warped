@@ -2,7 +2,7 @@ package com.warped.ui.chat
 
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
+import androidx.core.net.toUri
 import com.warped.BuildConfig
 
 /**
@@ -32,7 +32,7 @@ object ContentReport {
         val body = buildBody(reason, comment, model, message, BuildConfig.VERSION_NAME)
         val email = BuildConfig.SUPPORT_EMAIL
         val intent = if (email.isNotBlank()) {
-            Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:")).apply {
+            Intent(Intent.ACTION_SENDTO, "mailto:".toUri()).apply {
                 putExtra(Intent.EXTRA_EMAIL, arrayOf(email))
                 putExtra(Intent.EXTRA_SUBJECT, subject)
                 putExtra(Intent.EXTRA_TEXT, body)

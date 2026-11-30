@@ -38,7 +38,7 @@ cd "$(dirname "$0")/.."
 FAIL=0
 
 echo "==> [1/2] Checking direct declarations (gradle/libs.versions.toml)..."
-DECLARED=$(cat gradle/libs.versions.toml)
+DECLARED=$(sed 's/#.*$//' gradle/libs.versions.toml)
 for pattern in "${BANNED_PATTERNS[@]}"; do
   if echo "$DECLARED" | grep -iE "(\\b|\\.|_)${pattern}(\\b|:|-|_)"; then
     echo "FAIL: banned direct dependency pattern '${pattern}' in gradle/libs.versions.toml"
@@ -53,7 +53,7 @@ REPORT=$(./gradlew :app:dependencies --configuration releaseRuntimeClasspath --n
   exit 1
 }
 
-if echo "$REPORT" | grep -iE 'SNAPSHOT|alpha|beta|rc[0-9]|cr[0-9]|-m[0-9]'; then
+if echo "$REPORT" | grep -E '^([|+\\ ]*--- )' | grep -iE ':(.*)(SNAPSHOT|alpha|beta|rc[0-9]|cr[0-9]|-m[0-9])'; then
   echo "FAIL: pre-release artifact in releaseRuntimeClasspath (see match above)"
   FAIL=1
 fi

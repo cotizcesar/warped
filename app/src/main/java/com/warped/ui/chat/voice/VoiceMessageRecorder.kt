@@ -96,9 +96,10 @@ class VoiceMessageRecorder(
     fun start(): Boolean {
         if (isRecording) return true
         val file = File(outputDir, "vm-${System.currentTimeMillis()}.m4a")
+        var rec: RecorderHandle? = null
         try {
             if (!outputDir.exists()) outputDir.mkdirs()
-            val rec = factory.create()
+            rec = factory.create()
             @Suppress("DEPRECATION")
             rec.setAudioSource(MediaRecorder.AudioSource.MIC)
             @Suppress("DEPRECATION")
@@ -117,7 +118,7 @@ class VoiceMessageRecorder(
         } catch (e: Exception) {
             Timber.w(e, "VoiceMsg: recorder start failed")
             try {
-                handle?.release()
+                (handle ?: rec)?.release()
             } catch (_: Exception) {
                 // Best effort.
             } finally {

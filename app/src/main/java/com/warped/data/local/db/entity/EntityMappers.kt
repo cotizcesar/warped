@@ -26,6 +26,13 @@ fun String.toRoleSafe(): Role = try {
     if (equals("tool", ignoreCase = true)) Role.TOOL else Role.ASSISTANT
 }
 
+fun String.toProviderTypeSafe(default: ProviderType = ProviderType.LITE_RT_LM): ProviderType = try {
+    ProviderType.valueOf(this)
+} catch (_: IllegalArgumentException) {
+    timber.log.Timber.w("EntityMappers: unknown ProviderType '%s', falling back to %s", this, default)
+    default
+}
+
 fun MessageEntity.toDomain(): ChatMessage = ChatMessage(
     id = id.toString(),
     role = role.toRoleSafe(),
@@ -62,7 +69,7 @@ fun ChatMessage.toEntity(conversationId: Long): MessageEntity = MessageEntity(
 fun ConversationEntity.toDomain(): Conversation = Conversation(
     id = id,
     title = title,
-    providerType = ProviderType.valueOf(providerType),
+    providerType = providerType.toProviderTypeSafe(ProviderType.LITE_RT_LM),
     endpointId = endpointId,
     modelId = modelId,
     systemPrompt = systemPrompt,
@@ -125,7 +132,7 @@ fun RemoteEndpointEntity.toDomain(): Endpoint = Endpoint(
     id = id,
     name = name,
     url = url,
-    apiType = ProviderType.valueOf(apiType),
+    apiType = apiType.toProviderTypeSafe(ProviderType.CUSTOM),
     modelId = modelId,
     isActive = isActive,
     createdAt = Instant.ofEpochMilli(createdAt)

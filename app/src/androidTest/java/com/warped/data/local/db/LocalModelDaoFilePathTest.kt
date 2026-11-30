@@ -54,14 +54,16 @@ class LocalModelDaoFilePathTest {
     }
 
     @Test
-    fun deleteByFilePath_removesAllDuplicates_returnsCount() = runBlocking {
+    fun deleteByFilePath_replacesOnConflictAndDeletesCleanly() = runBlocking {
         dao.upsert(entity("/models/dup.litertlm", "a"))
         dao.upsert(entity("/models/dup.litertlm", "b"))
         dao.upsert(entity("/models/other.litertlm", "c"))
 
+        assertEquals("b", dao.getByFilePath("/models/dup.litertlm")?.name)
+
         val deleted = dao.deleteByFilePath("/models/dup.litertlm")
 
-        assertEquals(2, deleted)
+        assertEquals(1, deleted)
         assertNull(dao.getByFilePath("/models/dup.litertlm"))
         assertNotNull(dao.getByFilePath("/models/other.litertlm"))
     }

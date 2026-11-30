@@ -24,6 +24,9 @@ interface LibraryDao {
     @Query("SELECT * FROM library_documents WHERE id = :id")
     suspend fun getDocument(id: Long): LibraryDocumentEntity?
 
+    @Query("SELECT COUNT(*) FROM library_documents WHERE source_uri = :sourceUri")
+    suspend fun countBySourceUri(sourceUri: String): Int
+
     @Insert
     suspend fun insertDocument(document: LibraryDocumentEntity): Long
 

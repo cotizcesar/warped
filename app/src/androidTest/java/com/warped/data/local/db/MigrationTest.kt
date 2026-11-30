@@ -168,4 +168,34 @@ class MigrationTest {
             }
         }
     }
+
+    @Test
+    fun migrate19To20_deduplicatesLocalModelsAndNormalizesCheckpoints() {
+        val dbName = "migration-test-19-20.db"
+        helper.createDatabase(dbName, 19).apply {
+            execSQL(
+                "INSERT INTO download_checkpoints(model_id, file_name, file_url, total_bytes, downloaded_bytes, is_gated) " +
+                    "VALUES ('m1', 'a.litertlm', 'https://example.com/a.litertlm', 1000, 500, 1)"
+            )
+            execSQL(
+                "INSERT INTO local_models(id, name, file_path, size_bytes, quantization, parameter_count, architecture, imported_at, model_format) " +
+                    "VALUES (1, 'old', '/models/dup.litertlm', 10, 'Q4', '1B', 'LiteRT-LM', 100, 'LITERTLM'), " +
+                    "(2, 'new', '/models/dup.litertlm', 10, 'Q4', '1B', 'LiteRT-LM', 200, 'LITERTLM')"
+            )
+            close()
+        }
+
+        helper.runMigrationsAndValidate(dbName, 20, true, MIGRATION_19_20).use { db ->
+            db.query("SELECT is_gated FROM download_checkpoints WHERE model_id = 'm1'").use { cur ->
+                assertTrue(cur.moveToFirst())
+                assertEquals("Existing is_gated value must survive rebuild", 1, cur.getInt(0))
+            }
+            db.query("SELECT id, name FROM local_models WHERE file_path = '/models/dup.litertlm'").use { cur ->
+                assertTrue(cur.moveToFirst())
+                assertEquals("Latest duplicate row must be kept", 2, cur.getInt(0))
+                assertEquals("new", cur.getString(1))
+                assertEquals("Duplicate rows must be collapsed", 1, cur.count)
+            }
+        }
+    }
 }

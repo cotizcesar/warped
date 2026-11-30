@@ -285,7 +285,10 @@ class ModelsViewModel @Inject constructor(
     }
 
     private fun LocalModel.isLiteRtLm(): Boolean =
-        modelFormat.equals("LITERTLM", ignoreCase = true) || filePath.endsWith(".litertlm", ignoreCase = true)
+        modelFormat.equals("LITERTLM", ignoreCase = true) ||
+            modelFormat.equals("GGUF", ignoreCase = true) ||
+            filePath.endsWith(".litertlm", ignoreCase = true) ||
+            filePath.endsWith(".gguf", ignoreCase = true)
 
     fun showEndpointForm() {
         _uiState.update {

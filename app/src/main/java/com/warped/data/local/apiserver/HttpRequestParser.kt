@@ -44,12 +44,16 @@ class HttpRequestParser(
 ) {
 
     /**
-     * Reads one request from [input]. [onExpectContinue] is invoked (before
-     * the body is read) when the client sent `Expect: 100-continue`, so the
-     * caller can write the interim `100 Continue` response — curl does this
-     * for bodies over 1 KB and otherwise stalls a second.
+     * Reads one request from [input]. [onHeadersParsed] is an optional
+     * pre-body validation hook (e.g., Host, Origin, Content-Type, Authorization)
+     * that runs BEFORE [onExpectContinue] and BEFORE reading/allocating the body.
+     * [onExpectContinue] is invoked when the client sent `Expect: 100-continue`.
      */
-    fun parse(input: InputStream, onExpectContinue: () -> Unit = {}): ParseResult {
+    fun parse(
+        input: InputStream,
+        onExpectContinue: () -> Unit = {},
+        onHeadersParsed: ((method: String, path: String, version: String, headers: Map<String, String>) -> ParseResult.Error?)? = null,
+    ): ParseResult {
         val budget = intArrayOf(maxHeaderBytes)
         val requestLine = when (val line = readLine(input, budget)) {
             is Line.Eof -> return if (line.empty) ParseResult.Closed else ParseResult.Error(400, "Incomplete request line")
@@ -62,7 +66,7 @@ class HttpRequestParser(
         }
         val (method, target, version) = parts
         if (!method.all { it in 'A'..'Z' }) return ParseResult.Error(400, "Malformed method")
-        if (!version.startsWith("HTTP/1.")) return ParseResult.Error(505, "HTTP version not supported")
+        if (version != "HTTP/1.1" && version != "HTTP/1.0") return ParseResult.Error(505, "HTTP version not supported")
         if (!target.startsWith("/")) return ParseResult.Error(400, "Request target must be an absolute path")
 
         val headers = LinkedHashMap<String, String>()
@@ -82,6 +86,10 @@ class HttpRequestParser(
             val value = text.substring(colon + 1).trim()
             val previous = headers[key]
             if (previous != null) {
+                // RFC 9112 §3.2: reject duplicate Host headers (smuggling/bypass vector).
+                if (key == "host") {
+                    return ParseResult.Error(400, "Duplicate Host header")
+                }
                 // A repeated Content-Length that disagrees is a smuggling
                 // vector (RFC 9112 §6.3); other repeats fold with a comma.
                 if (key == "content-length" && previous != value) {
@@ -93,39 +101,50 @@ class HttpRequestParser(
             }
         }
 
+        val queryIndex = target.indexOf('?')
+        val path = if (queryIndex >= 0) target.substring(0, queryIndex) else target
+        val query = if (queryIndex >= 0) target.substring(queryIndex + 1) else null
+
         val transferEncoding = headers["transfer-encoding"]
         val contentLength = headers["content-length"]
         if (transferEncoding != null && contentLength != null) {
             return ParseResult.Error(400, "Both Transfer-Encoding and Content-Length present")
         }
+        if (transferEncoding != null && !transferEncoding.equals("chunked", ignoreCase = true)) {
+            return ParseResult.Error(501, "Unsupported Transfer-Encoding")
+        }
+        val expectedLength: Int? = if (contentLength != null) {
+            if (contentLength.isEmpty() || !contentLength.all { it in '0'..'9' } || contentLength.length > 10) {
+                return ParseResult.Error(400, "Invalid Content-Length")
+            }
+            val length = contentLength.toLong()
+            if (length > maxBodyBytes) return ParseResult.Error(413, "Request body too large")
+            length.toInt()
+        } else {
+            null
+        }
+
+        // Pre-body validation (Host, Origin, Content-Type, Authorization) runs
+        // BEFORE sending 100 Continue and BEFORE allocating or reading any body bytes.
+        onHeadersParsed?.invoke(method, path, version, headers)?.let { return it }
+
         if (headers["expect"]?.equals("100-continue", ignoreCase = true) == true) onExpectContinue()
 
         val body: ByteArray = when {
             transferEncoding != null -> {
-                if (!transferEncoding.equals("chunked", ignoreCase = true)) {
-                    return ParseResult.Error(501, "Unsupported Transfer-Encoding")
-                }
                 when (val chunked = readChunked(input)) {
                     is Body.Ok -> chunked.bytes
                     is Body.Fail -> return ParseResult.Error(chunked.status, chunked.message)
                 }
             }
-            contentLength != null -> {
-                if (contentLength.isEmpty() || !contentLength.all { it in '0'..'9' } || contentLength.length > 10) {
-                    return ParseResult.Error(400, "Invalid Content-Length")
-                }
-                val length = contentLength.toLong()
-                if (length > maxBodyBytes) return ParseResult.Error(413, "Request body too large")
-                val bytes = readFully(input, length.toInt())
-                if (bytes.size != length.toInt()) return ParseResult.Error(400, "Request body shorter than Content-Length")
+            expectedLength != null -> {
+                val bytes = readBounded(input, expectedLength)
+                if (bytes.size != expectedLength) return ParseResult.Error(400, "Request body shorter than Content-Length")
                 bytes
             }
             else -> ByteArray(0)
         }
 
-        val queryIndex = target.indexOf('?')
-        val path = if (queryIndex >= 0) target.substring(0, queryIndex) else target
-        val query = if (queryIndex >= 0) target.substring(queryIndex + 1) else null
         return ParseResult.Ok(HttpRequest(method, path, query, version, headers, body))
     }
 
@@ -153,7 +172,7 @@ class HttpRequestParser(
                 }
             }
             if (out.size() + size > maxBodyBytes) return Body.Fail(413, "Request body too large")
-            val chunk = readFully(input, size.toInt())
+            val chunk = readBounded(input, size.toInt())
             if (chunk.size != size.toInt()) return Body.Fail(400, "Truncated chunk")
             out.write(chunk)
             when (val crlf = readLine(input, lineBudget)) {
@@ -202,16 +221,23 @@ class HttpRequestParser(
     private fun Char.isTokenChar(): Boolean =
         this in 'a'..'z' || this in 'A'..'Z' || this in '0'..'9' || this in "!#$%&'*+-.^_`|~"
 
-    /** Reads up to [n] bytes, stopping early at EOF (InputStream.readNBytes is API 33+). */
-    private fun readFully(input: InputStream, n: Int): ByteArray {
-        val buf = ByteArray(n)
-        var off = 0
-        while (off < n) {
-            val read = input.read(buf, off, n - off)
+    /**
+     * Reads up to [n] bytes incrementally in 16 KiB chunks so an unauthenticated
+     * client claiming a large Content-Length cannot force immediate multi-MB
+     * pre-allocation before sending bytes.
+     */
+    private fun readBounded(input: InputStream, n: Int): ByteArray {
+        if (n <= 0) return ByteArray(0)
+        val out = ByteArrayOutputStream(minOf(n, READ_CHUNK_BYTES))
+        val chunk = ByteArray(minOf(n, READ_CHUNK_BYTES))
+        var remaining = n
+        while (remaining > 0) {
+            val read = input.read(chunk, 0, minOf(remaining, chunk.size))
             if (read < 0) break
-            off += read
+            out.write(chunk, 0, read)
+            remaining -= read
         }
-        return if (off == n) buf else buf.copyOf(off)
+        return out.toByteArray()
     }
 
     private fun Char.isHexDigit(): Boolean = this in '0'..'9' || this in 'a'..'f' || this in 'A'..'F'
@@ -220,5 +246,6 @@ class HttpRequestParser(
         const val DEFAULT_MAX_HEADER_BYTES = 16 * 1024
         const val DEFAULT_MAX_BODY_BYTES = 4 * 1024 * 1024
         const val MAX_HEADERS = 100
+        private const val READ_CHUNK_BYTES = 16 * 1024
     }
 }

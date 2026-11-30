@@ -34,10 +34,12 @@ class LocalModelApiBackend @Inject constructor(
     private val keepAlive: GenerationKeepAlive,
 ) : ApiInferenceBackend {
 
-    /** Engine-supported local model path (.litertlm / .task) the user selected, if any. */
+    /** Engine-supported local model path (.litertlm / .task / .gguf) the user selected, if any. */
     private fun selectedModelPath(): String? =
         selection.localSelection.value.modelId?.takeIf {
-            it.endsWith(".litertlm", ignoreCase = true) || it.endsWith(".task", ignoreCase = true)
+            it.endsWith(".litertlm", ignoreCase = true) ||
+                it.endsWith(".task", ignoreCase = true) ||
+                it.endsWith(".gguf", ignoreCase = true)
         }
 
     override fun currentModelId(): String? = selectedModelPath()?.substringAfterLast('/')
@@ -75,7 +77,10 @@ class LocalModelApiBackend @Inject constructor(
             return@flow
         }
         emitAll(helper.runInference(request, enableThinking = false))
-    }.onCompletion {
+    }.onCompletion { cause ->
+        // Cancel active native decoding BEFORE resetting/closing the conversation
+        // to avoid native use-after-close / deadlock on client disconnect.
+        if (cause != null) runCatching { helper.stopResponse() }
         // Stateless API: drop the request's native conversation (frees its KV
         // cache); the in-app chat rebuilds its own from its historyKey anyway.
         runCatching { helper.resetConversation() }

@@ -1,7 +1,11 @@
 [versions]
 kotlin = "2.3.20"
 agp = "9.3.0"
+# LiteRT-LM
 litertlm = "0.20.0"  # 2026-11-27: 0.17.1 -> 0.20.0 (latest stable on Google Maven, verified vs maven-metadata.xml lastUpdated 2026-11-23)
+# ONNX Runtime Android: powers on-device neural Voice (Supertonic 2/3, MMS-TTS)
+# and Music (MusicGen Small) generation. Verified 16 KB ELF aligned (0x4000) on arm64-v8a.
+onnxruntime = "1.32.0"
 compose-bom = "2026.06.01"  # newest BOM on compileSdk<=36 line (2026.08.00+ needs android-37 platform, not yet released)
 hilt = "2.60.1"
 hilt-navigation-compose = "1.3.0"  # HOLD: 1.4.0 needs compileSdk 37 (no stable android-37 platform in SDK repo)
@@ -157,6 +161,9 @@ leakcanary-android = { group = "com.squareup.leakcanary", name = "leakcanary-and
 
 # LiteRT-LM
 litertlm = { group = "com.google.ai.edge.litertlm", name = "litertlm-android", version.ref = "litertlm" }
+
+# ONNX Runtime Android (neural TTS & MusicGen)
+onnxruntime-android = { group = "com.microsoft.onnxruntime", name = "onnxruntime-android", version.ref = "onnxruntime" }
 
 # Highlights — syntax tokenization engine
 highlights = { group = "dev.snipme", name = "highlights", version.ref = "highlights" }

@@ -29,8 +29,9 @@ object EndpointFormActions {
         formApiType: String,
         apiKey: String,
         editingEndpointId: Long?,
+        lmStudioMode: String = EndpointFormLogic.MODE_NATIVE,
     ): FetchResult {
-        val apiType = EndpointFormLogic.probeApiType(formApiType)
+        val apiType = EndpointFormLogic.probeApiType(formApiType, lmStudioMode)
         val outcome = probe.listModels(EndpointFormLogic.normalizeUrl(rawUrl), apiType, apiKey, editingEndpointId)
         return when (outcome) {
             is EndpointProbe.Outcome.Success -> FetchResult(
@@ -57,13 +58,14 @@ object EndpointFormActions {
         formApiType: String,
         apiKey: String,
         editingEndpointId: Long?,
+        lmStudioMode: String = EndpointFormLogic.MODE_NATIVE,
     ): EndpointFormTest {
         if (!EndpointFormLogic.isValidUrl(rawUrl)) {
             return EndpointFormTest.Failed(EndpointProbe.Failure.INVALID_URL)
         }
         val outcome = probe.listModels(
             EndpointFormLogic.normalizeUrl(rawUrl),
-            EndpointFormLogic.probeApiType(formApiType),
+            EndpointFormLogic.probeApiType(formApiType, lmStudioMode),
             apiKey,
             editingEndpointId,
         )

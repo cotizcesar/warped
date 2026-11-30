@@ -1,49 +1,26 @@
 package com.warped.ui.navigation
 
-import androidx.compose.foundation.Image
+import android.content.Context
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.automirrored.filled.Chat
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Memory
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.DataObject
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.filled.Share
-import androidx.compose.material3.*
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.res.pluralStringResource
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontStyle
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavDestination.Companion.hierarchy
-import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -53,34 +30,22 @@ import com.warped.R
 import com.warped.data.backup.BackupOutcome
 import com.warped.data.backup.ChatBackupManager
 import com.warped.data.backup.ChatExportFormat
-import com.warped.ui.components.WarpedAlertDialog
 import com.warped.data.local.preferences.WizardPreferences
 import com.warped.domain.repository.ChatRepository
 import com.warped.ui.chat.ChatScreen
 import com.warped.ui.chat.components.LocalInputAutoFocus
-import com.warped.util.QuickAccessDestination
-import com.warped.util.QuickAccessRouter
 import com.warped.ui.help.HelpScreen
 import com.warped.ui.huggingface.HuggingFaceScreen
-import com.warped.ui.models.ModelsScreen
 import com.warped.ui.presets.PresetsScreen
 import com.warped.ui.selector.UnifiedSelectorScreen
 import com.warped.ui.settings.SettingsScreen
 import com.warped.ui.wizard.WizardScreen
+import com.warped.util.QuickAccessDestination
+import com.warped.util.QuickAccessRouter
 import dagger.hilt.android.EntryPointAccessors
 import kotlinx.coroutines.launch
-
-// Drawer palette resolved from the active M3 scheme (light / dark / dynamic).
-private val DrawerBg: Color
-    @Composable @ReadOnlyComposable get() = MaterialTheme.colorScheme.surfaceContainerLow
-private val DrawerAccent: Color
-    @Composable @ReadOnlyComposable get() = MaterialTheme.colorScheme.primary
-private val DrawerTextPrimary: Color
-    @Composable @ReadOnlyComposable get() = MaterialTheme.colorScheme.onSurface
-private val DrawerTextSecondary: Color
-    @Composable @ReadOnlyComposable get() = MaterialTheme.colorScheme.onSurfaceVariant
-private val DrawerSelectedBg: Color
-    @Composable @ReadOnlyComposable get() = MaterialTheme.colorScheme.surfaceContainerHighest
+import java.time.LocalDate
+import java.time.ZoneId
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -172,11 +137,20 @@ fun WarpedNavGraph() {
     val allConversations by chatRepository.observeConversations().collectAsStateWithLifecycle(emptyList())
     // Drawer search over titles AND message content (blank = full list).
     var searchQuery by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
-    val searchResults by remember(searchQuery) {
-        if (searchQuery.isBlank()) kotlinx.coroutines.flow.flowOf(null)
-        else chatRepository.searchConversations(searchQuery)
+    var debouncedQuery by remember { mutableStateOf("") }
+    LaunchedEffect(searchQuery) {
+        if (searchQuery.isBlank()) {
+            debouncedQuery = ""
+        } else {
+            kotlinx.coroutines.delay(180)
+            debouncedQuery = searchQuery
+        }
+    }
+    val searchResults by remember(debouncedQuery) {
+        if (debouncedQuery.isBlank()) kotlinx.coroutines.flow.flowOf(null)
+        else chatRepository.searchConversations(debouncedQuery)
     }.collectAsStateWithLifecycle(null)
-    val conversations = if (searchQuery.isBlank()) allConversations else searchResults ?: emptyList()
+    val conversations = if (debouncedQuery.isBlank()) allConversations else searchResults ?: emptyList()
 
     val isWizardComplete by wizardPreferences.isWizardComplete
         .collectAsStateWithLifecycle(initialValue = null)
@@ -186,7 +160,7 @@ fun WarpedNavGraph() {
             currentDestination?.hierarchy?.any { it.hasRoute(Screen.Wizard::class) } != true
         ) {
             navController.navigate(Screen.Wizard) {
-                popUpTo(Screen.Chat) { inclusive = true }
+                popUpTo(navController.graph.id) { inclusive = true }
             }
         }
     }
@@ -211,13 +185,13 @@ fun WarpedNavGraph() {
             QuickAccessDestination.NewChat -> {
                 activeConversationId = null
                 navController.navigate(Screen.NewChat(newChat = true, focusInput = true)) {
-                    popUpTo(Screen.Chat) { inclusive = true }
+                    popUpTo(navController.graph.id) { inclusive = true }
                 }
             }
             is QuickAccessDestination.Conversation -> {
                 activeConversationId = destination.id
                 navController.navigate(Screen.ChatDetail(destination.id)) {
-                    popUpTo(Screen.Chat) { inclusive = true }
+                    popUpTo(navController.graph.id) { inclusive = true }
                 }
             }
         }
@@ -225,7 +199,9 @@ fun WarpedNavGraph() {
 
     LaunchedEffect(Unit) {
         if (activeConversationId == null) {
-            val lastConvId = activeModelSelection.getLastConversation()
+            val lastConvId = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                activeModelSelection.getLastConversation()
+            }
             if (lastConvId > 0) activeConversationId = lastConvId
         }
     }
@@ -235,299 +211,164 @@ fun WarpedNavGraph() {
 
     // Adaptive layout: on expanded widths (tablets, unfolded foldables) the
     // drawer is a permanent side pane next to the content; phones keep the
-    // modal full-width sheet.
-    val isWide = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 840
+    // modal full-width sheet. Uses LocalWindowInfo containerSize (non-deprecated).
+    val windowWidthDp = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.width /
+        androidx.compose.ui.platform.LocalDensity.current.density
+    val isWide = windowWidthDp >= 840f
+    val localModelRepository = remember { entryPoint.localModelRepository() }
+    val localModels by localModelRepository.observeModels().collectAsStateWithLifecycle(emptyList())
+    val localSel by activeModelSelection.localSelection.collectAsStateWithLifecycle()
+    val remoteSel by activeModelSelection.remoteSelection.collectAsStateWithLifecycle()
+    val activeModelDisplayName = remember(localSel, remoteSel, localModels) {
+        when {
+            localSel.modelId != null ->
+                localModels.firstOrNull { it.filePath == localSel.modelId }?.name
+                    ?: localSel.modelId?.substringAfterLast("/")
+            remoteSel.modelId != null ->
+                remoteSel.modelId?.substringAfterLast("/")
+            else -> null
+        }
+    }
+    val activeModelIsLocal = localSel.modelId != null
+    val activeModelConnected = if (activeModelIsLocal) localSel.isConnected else remoteSel.modelId != null
+
+    val drawerPrefs = remember(context) {
+        context.getSharedPreferences("warped_drawer_prefs", Context.MODE_PRIVATE)
+    }
+    var pinnedIds by remember {
+        mutableStateOf(
+            drawerPrefs.getStringSet("pinned_chat_ids", emptySet()).orEmpty()
+                .mapNotNull { it.toLongOrNull() }
+                .toSet()
+        )
+    }
+    fun togglePin(id: Long) {
+        val next = if (id in pinnedIds) pinnedIds - id else pinnedIds + id
+        pinnedIds = next
+        drawerPrefs.edit()
+            .putStringSet("pinned_chat_ids", next.map { it.toString() }.toSet())
+            .apply()
+    }
+
+    val isModels = isOn(Screen.Selector::class)
+    val isLibrary = isOn(Screen.Library::class)
+    val isPromptLab = isOn(Screen.PromptLab::class)
+    val isHelp = isOn(Screen.Help::class)
+    val isSettings = isOn(Screen.Settings::class)
+    val isSecondary = isModels || isLibrary || isPromptLab || isHelp || isSettings
+    fun navigateSecondary(dest: Screen) {
+        if (isSecondary) navController.popBackStack()
+        navController.navigate(dest) { launchSingleTop = true }
+        scope.launch { drawerState.close() }
+    }
+
     val drawerPane: @Composable () -> Unit = {
-            // QUICK-C: full-width sheet. ModalDrawerSheet caps width at 360dp
-            // internally (M3 DrawerSheet sizeIn maxWidth = ContainerWidth,
-            // applied AFTER the caller modifier — verified against the
-            // material3 1.4.0 sources this BOM resolves), so a bare
-            // fillMaxWidth on ModalDrawerSheet would NOT widen it. This
-            // Surface replicates the sheet (0dp shape, DrawerBg /
-            // DrawerTextPrimary, system-bars insets) at full size.
-            // Gestures + scrim stay with ModalNavigationDrawer; every item
-            // below is untouched.
-            Surface(
-                modifier = Modifier.fillMaxSize(),
-                shape = RoundedCornerShape(0.dp),
-                color = DrawerBg,
-                contentColor = DrawerTextPrimary
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxHeight()
-                        .windowInsetsPadding(DrawerDefaults.windowInsets)
-                ) {
-                    Spacer(Modifier.height(12.dp))
-                    Row(
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Image(
-                            painter = painterResource(id = com.warped.R.drawable.logo),
-                            contentDescription = stringResource(R.string.cd_logo_nav),
-                            modifier = Modifier.size(28.dp)
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Text("Warped", color = DrawerTextPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic)
-                    }
-
-                    NavigationDrawerItem(
-                        icon = { Icon(Icons.Filled.Add, null, tint = DrawerAccent, modifier = Modifier.size(24.dp)) },
-                        label = { Text(stringResource(R.string.new_chat), color = DrawerAccent, fontWeight = FontWeight.SemiBold, fontSize = 16.sp) },
-                        selected = false,
-                        colors = NavigationDrawerItemDefaults.colors(unselectedContainerColor = Color.Transparent),
-                        onClick = {
-                            activeConversationId = null
-                            // Close FIRST, then navigate: NewChat opens the model
-                            // sheet immediately, which interrupted the concurrent
-                            // close animation and left the drawer stuck open over
-                            // the chat (device repro, Pixel 8, 2026-11-27).
-                            scope.launch {
-                                drawerState.close()
-                                navController.navigate(Screen.NewChat(newChat = true)) {
-                                    popUpTo(Screen.Chat) { inclusive = true }
-                                }
-                            }
-                        }
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
-                    Text(stringResource(R.string.recents), color = DrawerTextSecondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp))
-                    if (allConversations.size > 1 || searchQuery.isNotEmpty()) {
-                        OutlinedTextField(
-                            value = searchQuery,
-                            onValueChange = { searchQuery = it },
-                            singleLine = true,
-                            placeholder = { Text(stringResource(R.string.search_chats)) },
-                            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                            trailingIcon = {
-                                if (searchQuery.isNotEmpty()) {
-                                    IconButton(onClick = { searchQuery = "" }) {
-                                        Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.cd_clear_search))
-                                    }
-                                }
-                            },
-                            shape = MaterialTheme.shapes.extraLarge,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 4.dp)
-                        )
-                        if (searchQuery.isNotBlank() && searchResults?.isEmpty() == true) {
-                            Text(
-                                stringResource(R.string.search_no_results),
-                                color = DrawerTextSecondary,
-                                style = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
-                            )
-                        }
-                    }
-
-                    LazyColumn(modifier = Modifier.weight(1f)) {
-                        items(conversations, key = { it.id }) { conv ->
-                            var showDeleteConfirm by remember { mutableStateOf(false) }
-                            var showRowMenu by remember { mutableStateOf(false) }
-                            val haptics = LocalHapticFeedback.current
-                            val isActive = conv.id == activeConversationId
-                            if (showDeleteConfirm) {
-                                WarpedAlertDialog(
-                                    onDismissRequest = { showDeleteConfirm = false },
-                                    title = { Text(stringResource(R.string.delete_chat_title)) },
-                                    text = { Text(stringResource(R.string.delete_chat_message, conv.title)) },
-                                    confirmButton = {
-                                        TextButton(onClick = {
-                                            scope.launch {
-                                                val wasActive = conv.id == activeConversationId
-                                                chatRepository.deleteConversation(conv.id)
-                                                showDeleteConfirm = false
-                                                if (wasActive) {
-                                                    activeConversationId = null
-                                                    activeModelSelection.clearLastConversation()
-                                                    engineManager.scheduleUnload()
-                                                    navController.navigate(Screen.NewChat(newChat = true)) {
-                                                        popUpTo(Screen.Chat) { inclusive = true }
-                                                    }
-                                                }
-                                            }
-                                        }) { Text(stringResource(R.string.delete), color = MaterialTheme.colorScheme.error) }
-                                    },
-                                    dismissButton = { TextButton(onClick = { showDeleteConfirm = false }) { Text(stringResource(R.string.cancel)) } }
-                                )
-                            }
-                            Box {
-                            Card(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 4.dp)
-                                    .clip(MaterialTheme.shapes.medium)
-                                    // Long-press opens the share / export menu.
-                                    .combinedClickable(
-                                        onLongClickLabel = stringResource(R.string.cd_chat_options),
-                                        onLongClick = {
-                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            showRowMenu = true
-                                        },
-                                        onClick = {
-                                            activeConversationId = conv.id
-                                            navController.navigate(Screen.ChatDetail(conv.id)) { launchSingleTop = true }
-                                            scope.launch { drawerState.close() }
-                                        },
-                                    ),
-                                colors = CardDefaults.cardColors(
-                                    containerColor = if (isActive) MaterialTheme.colorScheme.surfaceContainerHigh else Color.Transparent
-                                ),
-                                shape = MaterialTheme.shapes.medium,
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(
-                                        start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp
-                                    ),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        Icons.AutoMirrored.Filled.Chat, null,
-                                        tint = if (isActive) DrawerAccent else DrawerTextPrimary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(Modifier.width(12.dp))
-                                    Text(
-                                        conv.title, color = DrawerTextPrimary,
-                                        maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                        fontSize = 14.sp,
-                                        fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    IconButton(
-                                        onClick = { showDeleteConfirm = true },
-                                        modifier = Modifier.size(32.dp)
-                                    ) {
-                                        Icon(
-                                            Icons.Filled.Close, stringResource(R.string.delete),
-                                            tint = MaterialTheme.colorScheme.error.copy(alpha = 0.7f),
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                }
-                            }
-                            DropdownMenu(
-                                expanded = showRowMenu,
-                                onDismissRequest = { showRowMenu = false },
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.chat_menu_share)) },
-                                    leadingIcon = { Icon(Icons.Filled.Share, contentDescription = null) },
-                                    onClick = { showRowMenu = false; shareMarkdown(conv) },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.chat_menu_export_md)) },
-                                    leadingIcon = { Icon(Icons.Filled.Description, contentDescription = null) },
-                                    onClick = { showRowMenu = false; startExport(conv, ChatExportFormat.MARKDOWN) },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.chat_menu_export_json)) },
-                                    leadingIcon = { Icon(Icons.Filled.DataObject, contentDescription = null) },
-                                    onClick = { showRowMenu = false; startExport(conv, ChatExportFormat.JSON) },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.chat_menu_export_json_images)) },
-                                    leadingIcon = { Icon(Icons.Filled.Image, contentDescription = null) },
-                                    onClick = { showRowMenu = false; startExport(conv, ChatExportFormat.JSON_WITH_IMAGES) },
-                                )
-                                HorizontalDivider()
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.delete), color = MaterialTheme.colorScheme.error) },
-                                    leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
-                                    onClick = { showRowMenu = false; showDeleteConfirm = true },
-                                )
-                            }
-                            }
-                        }
-                    }
-
-                    // DRAWER-04: drawer-owned bulk delete. Gated on non-empty
-                    // recents (T-64-01) with the per-row WarpedAlertDialog
-                    // confirm intact.
-                    if (allConversations.isNotEmpty() && searchQuery.isEmpty()) {
-                        var showDeleteAllConfirm by remember { mutableStateOf(false) }
-                        if (showDeleteAllConfirm) {
-                            WarpedAlertDialog(
-                                onDismissRequest = { showDeleteAllConfirm = false },
-                                title = { Text(stringResource(R.string.settings_delete_chats_title)) },
-                                text = { Text(pluralStringResource(R.plurals.settings_delete_chats_msg, allConversations.size, allConversations.size)) },
-                                confirmButton = {
-                                    TextButton(onClick = {
-                                        scope.launch {
-                                            chatRepository.deleteAllConversations()
-                                            showDeleteAllConfirm = false
-                                            activeConversationId = null
-                                            activeModelSelection.clearLastConversation()
-                                            engineManager.scheduleUnload()
-                                            navController.navigate(Screen.NewChat(newChat = true)) {
-                                                popUpTo(Screen.Chat) { inclusive = true }
-                                            }
-                                        }
-                                    }) { Text(stringResource(R.string.settings_delete_all), color = MaterialTheme.colorScheme.error) }
-                                },
-                                dismissButton = { TextButton(onClick = { showDeleteAllConfirm = false }) { Text(stringResource(R.string.cancel)) } }
-                            )
-                        }
-                        TextButton(
-                            onClick = { showDeleteAllConfirm = true },
-                            modifier = Modifier.fillMaxWidth()
-                        ) { Text(stringResource(R.string.settings_delete_all), color = MaterialTheme.colorScheme.error) }
-                    }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
-                    Row(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceEvenly) {
-                        val isModels = isOn(Screen.Selector::class)
-                        NavigationDrawerItem(
-                            icon = { Icon(Icons.Filled.Memory, null, tint = if (isModels) DrawerAccent else DrawerTextSecondary, modifier = Modifier.size(20.dp)) },
-                            label = { Text(stringResource(R.string.tab_models), color = if (isModels) DrawerAccent else DrawerTextSecondary, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            selected = isModels,
-                            colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = DrawerSelectedBg, unselectedContainerColor = Color.Transparent),
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                navController.navigate(Screen.Selector) {
-                                    popUpTo(Screen.Chat) { inclusive = false }
-                                    launchSingleTop = true
-                                }
-                                scope.launch { drawerState.close() }
-                            }
-                        )
-                        val isHelp = isOn(Screen.Help::class)
-                        NavigationDrawerItem(
-                            icon = { Icon(Icons.Filled.Info, null, tint = if (isHelp) DrawerAccent else DrawerTextSecondary, modifier = Modifier.size(20.dp)) },
-                            label = { Text(stringResource(R.string.help_title), color = if (isHelp) DrawerAccent else DrawerTextSecondary, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            selected = isHelp,
-                            colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = DrawerSelectedBg, unselectedContainerColor = Color.Transparent),
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                navController.navigate(Screen.Help) {
-                                    popUpTo(Screen.Chat) { inclusive = false }
-                                    launchSingleTop = true
-                                }
-                                scope.launch { drawerState.close() }
-                            }
-                        )
-                        val isSettings = isOn(Screen.Settings::class)
-                        NavigationDrawerItem(
-                            icon = { Icon(Icons.Filled.Settings, null, tint = if (isSettings) DrawerAccent else DrawerTextSecondary, modifier = Modifier.size(20.dp)) },
-                            label = { Text(stringResource(R.string.settings), color = if (isSettings) DrawerAccent else DrawerTextSecondary, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            selected = isSettings,
-                            colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = DrawerSelectedBg, unselectedContainerColor = Color.Transparent),
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                navController.navigate(Screen.Settings) {
-                                    popUpTo(Screen.Chat) { inclusive = false }
-                                    launchSingleTop = true
-                                }
-                                scope.launch { drawerState.close() }
-                            }
-                        )
+        WarpedDrawerContent(
+            isWide = isWide,
+            allConversations = allConversations,
+            displayedConversations = conversations,
+            activeConversationId = activeConversationId,
+            pinnedIds = pinnedIds,
+            searchQuery = searchQuery,
+            onSearchQueryChange = { searchQuery = it },
+            activeModelDisplayName = activeModelDisplayName,
+            activeModelIsLocal = activeModelIsLocal,
+            activeModelConnected = activeModelConnected,
+            localModelCount = localModels.size,
+            isOnModels = isModels,
+            isOnLibrary = isLibrary,
+            isOnPromptLab = isPromptLab,
+            isOnHelp = isHelp,
+            isOnSettings = isSettings,
+            onNewChat = {
+                activeConversationId = null
+                scope.launch {
+                    drawerState.close()
+                    navController.navigate(Screen.NewChat(newChat = true, preserveSelection = true)) {
+                        popUpTo(navController.graph.id) { inclusive = true }
                     }
                 }
-            }
-        }
+            },
+            onOpenConversation = { conv ->
+                activeConversationId = conv.id
+                navController.navigate(Screen.ChatDetail(conv.id)) { launchSingleTop = true }
+                scope.launch { drawerState.close() }
+            },
+            onTogglePin = ::togglePin,
+            onRenameConversation = { id, newTitle ->
+                scope.launch { chatRepository.updateConversationTitle(id, newTitle) }
+            },
+            onDeleteConversation = { conv ->
+                scope.launch {
+                    val wasActive = conv.id == activeConversationId
+                    chatRepository.deleteConversation(conv.id)
+                    if (conv.id in pinnedIds) togglePin(conv.id)
+                    if (wasActive) {
+                        activeConversationId = null
+                        activeModelSelection.clearLastConversation()
+                        navController.navigate(Screen.NewChat(newChat = true, preserveSelection = true)) {
+                            popUpTo(navController.graph.id) { inclusive = true }
+                        }
+                    }
+                }
+            },
+            onDeleteConversations = { ids ->
+                scope.launch {
+                    val wasActive = activeConversationId != null && activeConversationId in ids
+                    ids.forEach { id -> chatRepository.deleteConversation(id) }
+                    val remainingPins = pinnedIds - ids
+                    if (remainingPins != pinnedIds) {
+                        pinnedIds = remainingPins
+                        drawerPrefs.edit()
+                            .putStringSet("pinned_chat_ids", remainingPins.map { it.toString() }.toSet())
+                            .apply()
+                    }
+                    if (wasActive) {
+                        activeConversationId = null
+                        activeModelSelection.clearLastConversation()
+                        navController.navigate(Screen.NewChat(newChat = true, preserveSelection = true)) {
+                            popUpTo(navController.graph.id) { inclusive = true }
+                        }
+                    }
+                }
+            },
+            onDeleteAllConversations = {
+                scope.launch {
+                    chatRepository.deleteAllConversations()
+                    pinnedIds = emptySet()
+                    drawerPrefs.edit().remove("pinned_chat_ids").apply()
+                    activeConversationId = null
+                    activeModelSelection.clearLastConversation()
+                    engineManager.scheduleUnload()
+                    navController.navigate(Screen.NewChat(newChat = true, preserveSelection = true)) {
+                        popUpTo(navController.graph.id) { inclusive = true }
+                    }
+                }
+            },
+            onShareConversation = { conv -> shareMarkdown(conv) },
+            onExportConversation = { conv, fmt -> startExport(conv, fmt) },
+            onOpenModels = {
+                if (!isModels) navigateSecondary(Screen.Selector(initialTab = 0))
+                else scope.launch { drawerState.close() }
+            },
+            onOpenLibrary = {
+                if (!isLibrary) navigateSecondary(Screen.Library)
+                else scope.launch { drawerState.close() }
+            },
+            onOpenPromptLab = {
+                if (!isPromptLab) navigateSecondary(Screen.PromptLab)
+                else scope.launch { drawerState.close() }
+            },
+            onOpenHelp = {
+                if (!isHelp) navigateSecondary(Screen.Help)
+                else scope.launch { drawerState.close() }
+            },
+            onOpenSettings = {
+                if (!isSettings) navigateSecondary(Screen.Settings)
+                else scope.launch { drawerState.close() }
+            },
+        )
+    }
     val mainContent: @Composable () -> Unit = mainContent@{
         if (isWizardComplete == null) {
             Box(
@@ -538,7 +379,8 @@ fun WarpedNavGraph() {
             return@mainContent
         }
 
-        NavHost(navController, startDestination = Screen.Chat) {
+        val startDest: Any = if (isWizardComplete == true) Screen.Chat else Screen.Wizard
+        NavHost(navController, startDestination = startDest) {
             // IN-04: single help-navigation target shared by all chat
             // destinations (identical lambda was pasted 3x).
             val navigateToHelp = {
@@ -546,28 +388,17 @@ fun WarpedNavGraph() {
                     launchSingleTop = true
                 }
             }
+            val navigateToModelsHub: (Int) -> Unit = { tab ->
+                navController.navigate(Screen.Selector(initialTab = tab)) {
+                    launchSingleTop = true
+                }
+            }
             composable<Screen.Chat> {
                 ChatScreen(
-                    onOpenImagine = { navController.navigate(Screen.Imagine) { launchSingleTop = true } },
                     onOpenDrawer = { scope.launch { drawerState.open() } },
-                    onNavigateToSelector = {
-                        navController.navigate(Screen.Selector) {
-                            popUpTo(Screen.Selector) { inclusive = true }
-                            launchSingleTop = true
-                        }
-                    },
-                    onNavigateToCatalog = {
-                        navController.navigate(Screen.HuggingFace) {
-                            launchSingleTop = true
-                        }
-                    },
-                    onNavigateToEndpoints = {
-                        // 2026-10-04: the unified Models & Endpoints view
-                        // hosts the "Connect to an API" endpoint form.
-                        navController.navigate(Screen.Selector) {
-                            launchSingleTop = true
-                        }
-                    },
+                    onNavigateToSelector = { navigateToModelsHub(0) },
+                    onNavigateToCatalog = { navigateToModelsHub(1) },
+                    onNavigateToEndpoints = { navigateToModelsHub(2) },
                     onNavigateToHelp = navigateToHelp
                 )
             }
@@ -575,27 +406,12 @@ fun WarpedNavGraph() {
                 val args = backStackEntry.toRoute<Screen.NewChat>()
                 CompositionLocalProvider(LocalInputAutoFocus provides args.focusInput) {
                     ChatScreen(
-                        onOpenImagine = { navController.navigate(Screen.Imagine) { launchSingleTop = true } },
                         newChat = true,
+                        preserveSelection = args.preserveSelection,
                         onOpenDrawer = { scope.launch { drawerState.open() } },
-                        onNavigateToSelector = {
-                            navController.navigate(Screen.Selector) {
-                                popUpTo(Screen.Selector) { inclusive = true }
-                                launchSingleTop = true
-                            }
-                        },
-                        onNavigateToCatalog = {
-                            navController.navigate(Screen.HuggingFace) {
-                                launchSingleTop = true
-                            }
-                        },
-                        onNavigateToEndpoints = {
-                            // 2026-10-04: the unified Models & Endpoints view
-                            // hosts the "Connect to an API" endpoint form.
-                            navController.navigate(Screen.Selector) {
-                                launchSingleTop = true
-                            }
-                        },
+                        onNavigateToSelector = { navigateToModelsHub(0) },
+                        onNavigateToCatalog = { navigateToModelsHub(1) },
+                        onNavigateToEndpoints = { navigateToModelsHub(2) },
                         onNavigateToHelp = navigateToHelp
                     )
                 }
@@ -606,35 +422,21 @@ fun WarpedNavGraph() {
                     activeConversationId = args.conversationId
                 }
                 ChatScreen(
-                    onOpenImagine = { navController.navigate(Screen.Imagine) { launchSingleTop = true } },
                     conversationId = args.conversationId,
                     onOpenDrawer = { scope.launch { drawerState.open() } },
-                    onNavigateToSelector = {
-                        navController.navigate(Screen.Selector) {
-                            popUpTo(Screen.Chat) { inclusive = false }
-                            launchSingleTop = true
-                        }
-                    },
-                    onNavigateToCatalog = {
-                        navController.navigate(Screen.HuggingFace) {
-                            launchSingleTop = true
-                        }
-                    },
-                    onNavigateToEndpoints = {
-                        // 2026-10-04: the unified Models & Endpoints view
-                        // hosts the "Connect to an API" endpoint form.
-                        navController.navigate(Screen.Selector) {
-                            launchSingleTop = true
-                        }
-                    },
+                    onNavigateToSelector = { navigateToModelsHub(0) },
+                    onNavigateToCatalog = { navigateToModelsHub(1) },
+                    onNavigateToEndpoints = { navigateToModelsHub(2) },
                     onNavigateToHelp = navigateToHelp
                 )
             }
-            composable<Screen.Selector> {
+            composable<Screen.Selector> { backStackEntry ->
+                val args = backStackEntry.toRoute<Screen.Selector>()
                 UnifiedSelectorScreen(
+                    initialTab = args.initialTab,
                     onNavigateToChat = {
-                        navController.navigate(Screen.NewChat(newChat = true)) {
-                            popUpTo(Screen.Chat) { inclusive = true }
+                        navController.navigate(Screen.NewChat(newChat = true, preserveSelection = true)) {
+                            popUpTo(navController.graph.id) { inclusive = true }
                         }
                     },
                     onOpenHuggingFace = {
@@ -648,21 +450,6 @@ fun WarpedNavGraph() {
                         }
                     },
                     onBack = { navController.popBackStack() }
-                )
-            }
-            composable<Screen.Models> {
-                ModelsScreen(
-                    onUseInChat = { conversationId ->
-                        navController.navigate(Screen.ChatDetail(conversationId)) {
-                            popUpTo(Screen.Chat) { inclusive = true }
-                        }
-                    },
-                    onOpenHuggingFace = {
-                        navController.navigate(Screen.HuggingFace) {
-                            launchSingleTop = true
-                        }
-                    },
-                    onOpenDrawer = { scope.launch { drawerState.open() } }
                 )
             }
             composable<Screen.HuggingFace> {
@@ -694,8 +481,23 @@ fun WarpedNavGraph() {
                     onNavigateToLibrary = {
                         navController.navigate(Screen.Library) { launchSingleTop = true }
                     },
-                    // API-03: system back on Settings pops — same destination
-                    // the drawer back-stack would resolve to.
+                    onNavigateToHelp = {
+                        navController.navigate(Screen.Help) { launchSingleTop = true }
+                    },
+                    conversationCount = allConversations.size,
+                    onDeleteAllChats = {
+                        scope.launch {
+                            chatRepository.deleteAllConversations()
+                            pinnedIds = emptySet()
+                            drawerPrefs.edit().remove("pinned_chat_ids").apply()
+                            activeConversationId = null
+                            activeModelSelection.clearLastConversation()
+                            engineManager.scheduleUnload()
+                            navController.navigate(Screen.NewChat(newChat = true, preserveSelection = true)) {
+                                popUpTo(navController.graph.id) { inclusive = true }
+                            }
+                        }
+                    },
                     onBack = { navController.popBackStack() }
                 )
             }
@@ -726,7 +528,7 @@ fun WarpedNavGraph() {
                     isReEntry = args.review,
                     onWizardComplete = {
                         navController.navigate(Screen.Chat) {
-                            popUpTo(Screen.Wizard) { inclusive = true }
+                            popUpTo(navController.graph.id) { inclusive = true }
                         }
                     },
                     onNavigate = { destination ->
@@ -739,9 +541,6 @@ fun WarpedNavGraph() {
                     }
                 )
             }
-            composable<Screen.Imagine> {
-                com.warped.ui.imagine.ImagineScreen(onBack = { navController.popBackStack() })
-            }
             composable<Screen.PromptLab> {
                 com.warped.ui.promptlab.PromptLabScreen(onBack = { navController.popBackStack() })
             }
@@ -753,15 +552,17 @@ fun WarpedNavGraph() {
             }
         }
     }
-    if (isWide) {
+    val isOnWizard = currentDestination?.hasRoute<Screen.Wizard>() == true
+    if (isWide && !isOnWizard) {
         androidx.compose.material3.PermanentNavigationDrawer(
             drawerContent = {
-                Box(modifier = Modifier.width(384.dp).fillMaxHeight()) { drawerPane() }
+                Box(modifier = Modifier.width(320.dp).fillMaxHeight()) { drawerPane() }
             }
         ) { mainContent() }
     } else {
         ModalNavigationDrawer(
             drawerState = drawerState,
+            gesturesEnabled = !isOnWizard,
             drawerContent = drawerPane
         ) { mainContent() }
     }
@@ -771,6 +572,7 @@ fun WarpedNavGraph() {
 @dagger.hilt.InstallIn(dagger.hilt.components.SingletonComponent::class)
 interface ChatRepoEntryPoint {
     fun chatRepository(): ChatRepository
+    fun localModelRepository(): com.warped.domain.repository.LocalModelRepository
     fun activeModelSelection(): com.warped.domain.model.ActiveModelSelection
     fun engineManager(): com.warped.data.local.inference.EngineManager
     fun wizardPreferences(): WizardPreferences
@@ -781,3 +583,49 @@ interface ChatRepoEntryPoint {
 
 /** Share-sheet text cap: EXTRA_TEXT rides a Binder transaction (~1 MB limit). */
 private const val SHARE_MAX_CHARS = 100_000
+
+/**
+ * Groups conversations into Pinned -> Today -> Yesterday -> Previous 7 days -> Older
+ * (ChatGPT / Claude drawer pattern). While searching, returns a single flat group.
+ */
+internal fun groupConversationsForDrawer(
+    conversations: List<com.warped.domain.model.Conversation>,
+    pinnedIds: Set<Long>,
+    isSearching: Boolean,
+    today: LocalDate = LocalDate.now(),
+    zone: ZoneId = ZoneId.systemDefault(),
+): List<Pair<Int?, List<com.warped.domain.model.Conversation>>> {
+    if (conversations.isEmpty()) return emptyList()
+    if (isSearching) return listOf(null to conversations)
+
+    val pinned = mutableListOf<com.warped.domain.model.Conversation>()
+    val todayList = mutableListOf<com.warped.domain.model.Conversation>()
+    val yesterdayList = mutableListOf<com.warped.domain.model.Conversation>()
+    val weekList = mutableListOf<com.warped.domain.model.Conversation>()
+    val olderList = mutableListOf<com.warped.domain.model.Conversation>()
+
+    val yesterday = today.minusDays(1)
+    val weekAgo = today.minusDays(7)
+
+    for (conv in conversations) {
+        if (conv.id in pinnedIds) {
+            pinned.add(conv)
+            continue
+        }
+        val date = conv.updatedAt.atZone(zone).toLocalDate()
+        when {
+            !date.isBefore(today) -> todayList.add(conv)
+            !date.isBefore(yesterday) -> yesterdayList.add(conv)
+            !date.isBefore(weekAgo) -> weekList.add(conv)
+            else -> olderList.add(conv)
+        }
+    }
+
+    return buildList {
+        if (pinned.isNotEmpty()) add(R.string.drawer_group_pinned to pinned)
+        if (todayList.isNotEmpty()) add(R.string.drawer_group_today to todayList)
+        if (yesterdayList.isNotEmpty()) add(R.string.drawer_group_yesterday to yesterdayList)
+        if (weekList.isNotEmpty()) add(R.string.drawer_group_week to weekList)
+        if (olderList.isNotEmpty()) add(R.string.drawer_group_older to olderList)
+    }
+}

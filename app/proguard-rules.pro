@@ -92,3 +92,28 @@
 # logging, which is fine on Android. Silence the missing
 # org.slf4j.impl.StaticLoggerBinder R8 error (release-only gate).
 -dontwarn org.slf4j.impl.StaticLoggerBinder
+
+# Native JNI bridges (llama.cpp + stable-diffusion.cpp): preserve exact class
+# names, native methods, and callback methods looked up via JNI GetMethodID
+# (onToken, onContent, onReasoning, onProgress) under R8 fullMode.
+-keep class com.warped.data.local.inference.LlamaCppEngine { *; }
+-keep class com.warped.data.local.inference.LlamaCppEngine$* { *; }
+-keep interface com.warped.data.local.inference.LlamaTokenCallback { *; }
+-keep interface com.warped.data.local.inference.LlamaChatStreamCallback { *; }
+-keepclassmembers class * implements com.warped.data.local.inference.LlamaTokenCallback {
+    public void onToken(java.lang.String);
+}
+-keepclassmembers class * implements com.warped.data.local.inference.LlamaChatStreamCallback {
+    public void onContent(java.lang.String);
+    public void onReasoning(java.lang.String);
+}
+-keep class com.warped.data.local.imagegen.StableDiffusionNative { *; }
+-keep class com.warped.data.local.imagegen.StableDiffusionNative$* { *; }
+-keepclassmembers class * implements com.warped.data.local.imagegen.StableDiffusionNative$ProgressCallback {
+    public void onProgress(int, int);
+}
+
+# ONNX Runtime Android (Voice Supertonic/MMS-TTS + MusicGen) — preserve JNI
+# bridge classes and native bindings.
+-keep class ai.onnxruntime.** { *; }
+-dontwarn ai.onnxruntime.**

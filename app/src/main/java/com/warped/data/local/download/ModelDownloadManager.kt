@@ -5,6 +5,7 @@ import android.os.Build
 import android.os.StatFs
 import androidx.lifecycle.Observer
 import androidx.work.Constraints
+import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkInfo
@@ -13,6 +14,7 @@ import com.warped.R
 import com.warped.data.local.db.dao.DownloadCheckpointDao
 import com.warped.data.local.db.entity.DownloadCheckpointEntity
 import com.warped.data.local.inference.IMPORT_TEMP_SUFFIX
+import com.warped.data.local.inference.sanitizeImportFileName
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -40,6 +42,7 @@ data class DownloadState(
     val isPaused: Boolean = false,
     val error: String? = null,
     val progress: Float = 0f,
+    val isGated: Boolean = false,
     /**
      * Phase 60-02 (API-04): mapped [WorkInfo.getStopReason] copy surfaced in
      * the progress/retry UI. Set when a platform stop is observed, cleared
@@ -96,6 +99,7 @@ class ModelDownloadManager @Inject constructor(
                 speedBytesPerSecond = 0,
                 isDownloading = true,
                 isPaused = false,
+                isGated = isGated,
                 error = null,
                 stopReasonCopy = null,
                 progress = 0f
@@ -113,9 +117,10 @@ class ModelDownloadManager @Inject constructor(
             return
         }
 
-        // Clear any stale checkpoint from a previous completed download
-        ioScope.launch {
-            checkpointDao.deleteCheckpoint(modelId)
+        // Clean up any previous active observer/work for this modelId before replacing
+        activeWorkIds.remove(modelId)?.let { prevId ->
+            workManager.cancelWorkById(prevId)
+            cleanupObserver(prevId)
         }
 
         val inputData = ModelDownloadWorker.createInputData(
@@ -131,7 +136,16 @@ class ModelDownloadManager @Inject constructor(
             )
             .build()
 
-        workManager.enqueue(workRequest)
+        // Clear any stale checkpoint from a previous completed download
+        ioScope.launch {
+            checkpointDao.deleteCheckpoint(modelId)
+        }
+
+        workManager.enqueueUniqueWork(
+            "dl_$modelId",
+            ExistingWorkPolicy.REPLACE,
+            workRequest
+        )
         Timber.d("ModelDownloadManager: download enqueued — modelId=$modelId workId=${workRequest.id}")
 
         // Store work request ID for later observation
@@ -151,13 +165,17 @@ class ModelDownloadManager @Inject constructor(
         }
         if (state != null && state.fileName.isNotBlank() && state.fileUrl.isNotBlank()) {
             ioScope.launch {
+                val localName = sanitizeImportFileName(state.fileName)
+                val diskBytes = localName?.let { File(modelsDir, it).takeIf(File::exists)?.length() }
+                val safeDownloaded = if (diskBytes != null) minOf(diskBytes, state.downloadedBytes) else state.downloadedBytes
                 checkpointDao.upsertCheckpoint(
                     DownloadCheckpointEntity(
                         modelId = modelId,
                         fileName = state.fileName,
                         fileUrl = state.fileUrl,
                         totalBytes = state.totalBytes,
-                        downloadedBytes = state.downloadedBytes
+                        downloadedBytes = safeDownloaded,
+                        isGated = state.isGated
                     )
                 )
             }
@@ -231,7 +249,11 @@ class ModelDownloadManager @Inject constructor(
                 )
                 .build()
 
-            workManager.enqueue(workRequest)
+            workManager.enqueueUniqueWork(
+                "dl_$modelId",
+                ExistingWorkPolicy.REPLACE,
+                workRequest
+            )
             activeWorkIds[modelId] = workRequest.id
             // LiveData.observeForever must run on the main thread — calling it
             // from this IO coroutine threw IllegalStateException and crashed
@@ -250,9 +272,20 @@ class ModelDownloadManager @Inject constructor(
         val state = _downloadStates.value[modelId]
         val fileName = state?.fileName ?: ""
         ioScope.launch {
+            if (workId != null) {
+                runCatching {
+                    var attempts = 0
+                    while (attempts < 10) {
+                        val info = workManager.getWorkInfoById(workId).get()
+                        if (info == null || info.state.isFinished) break
+                        kotlinx.coroutines.delay(200)
+                        attempts++
+                    }
+                }
+            }
             checkpointDao.deleteCheckpoint(modelId)
-            if (fileName.isNotBlank()) {
-                val localName = fileName.substringAfterLast("/")
+            val localName = sanitizeImportFileName(fileName)
+            if (localName != null) {
                 val file = File(modelsDir, localName)
                 if (file.exists()) file.delete()
             }
@@ -263,10 +296,15 @@ class ModelDownloadManager @Inject constructor(
     }
 
     fun deleteIncompleteDownload(modelId: String, fileName: String) {
-        val localName = fileName.substringAfterLast("/")
-        val file = File(modelsDir, localName)
-        if (file.exists()) file.delete()
         _downloadStates.update { it - modelId }
+        ioScope.launch {
+            checkpointDao.deleteCheckpoint(modelId)
+            val localName = sanitizeImportFileName(fileName)
+            if (localName != null) {
+                val file = File(modelsDir, localName)
+                if (file.exists()) file.delete()
+            }
+        }
     }
 
     /**

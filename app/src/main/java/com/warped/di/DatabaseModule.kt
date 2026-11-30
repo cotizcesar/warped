@@ -3,7 +3,6 @@ package com.warped.di
 import android.content.Context
 import androidx.room.Room
 import androidx.work.WorkManager
-import com.warped.BuildConfig
 import com.warped.data.local.db.AppDatabase
 import com.warped.data.local.db.MIGRATION_4_5
 import com.warped.data.local.db.MIGRATION_5_6
@@ -20,15 +19,19 @@ import com.warped.data.local.db.MIGRATION_15_16
 import com.warped.data.local.db.MIGRATION_16_17
 import com.warped.data.local.db.MIGRATION_17_18
 import com.warped.data.local.db.MIGRATION_18_19
+import com.warped.data.local.db.MIGRATION_19_20
+import com.warped.data.local.db.MIGRATION_20_21
 import com.warped.data.local.db.dao.BenchmarkResultDao
 import com.warped.data.local.db.dao.ConversationDao
 import com.warped.data.local.db.dao.DownloadCheckpointDao
 import com.warped.data.local.db.dao.GroundedSourceDao
 import com.warped.data.local.db.dao.LibraryDao
 import com.warped.data.local.db.dao.LocalModelDao
+import com.warped.data.local.db.dao.McpServerDao
 import com.warped.data.local.db.dao.MessageDao
 import com.warped.data.local.db.dao.PresetDao
 import com.warped.data.local.db.dao.RemoteEndpointDao
+import com.warped.data.local.db.dao.UserMemoryDao
 import com.warped.data.local.security.KeystoreManager
 import dagger.Module
 import dagger.Provides
@@ -56,12 +59,17 @@ object DatabaseModule {
         // (SQLiteDatabase$1 static init). Without this, the first DB open
         // crashes with UnsatisfiedLinkError in nativeOpen. Idempotent.
         System.loadLibrary("sqlcipher")
-        val passphrase = getOrCreateDbPassphrase(keystoreManager)
+        val passphrase = getOrCreateDbPassphrase(context, keystoreManager)
         val factory = SupportOpenHelperFactory(resolveDbKey(context, keystoreManager, passphrase))
         return Room.databaseBuilder(context, AppDatabase::class.java, "warped.db")
             .openHelperFactory(factory)
-            .addMigrations(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19)
-            .fallbackToDestructiveMigration(false)
+            .addMigrations(
+                MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8,
+                MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12,
+                MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16,
+                MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20,
+                MIGRATION_20_21,
+            )
             .build()
     }
 
@@ -79,14 +87,16 @@ object DatabaseModule {
         val hex = String(passphrase, Charsets.UTF_8)
         if (!hex.matches(Regex("[0-9a-f]{64}"))) return passphrase
         val rawKey = "x'$hex'".toByteArray(Charsets.UTF_8)
-        if (keystoreManager.get(DB_RAW_KEY_FLAG) == "1") return rawKey
+        if (keystoreManager.getOrThrow(DB_RAW_KEY_FLAG) == "1") return rawKey
         val dbFile = context.getDatabasePath("warped.db")
         if (!dbFile.exists()) {
-            keystoreManager.put(DB_RAW_KEY_FLAG, "1")
+            keystoreManager.putBlocking(DB_RAW_KEY_FLAG, "1")
             return rawKey
         }
         val backup = java.io.File(dbFile.parentFile, "warped.db.rekey-backup")
+        var backupCreated = false
         return try {
+            if (backup.exists()) backup.delete()
             net.zetetic.database.sqlcipher.SQLiteDatabase.openDatabase(
                 dbFile.path, passphrase, null,
                 net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READWRITE, null, null
@@ -94,29 +104,50 @@ object DatabaseModule {
                 db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { it.moveToFirst() }
                 db.rawQuery("PRAGMA journal_mode=DELETE", null).use { it.moveToFirst() }
                 dbFile.copyTo(backup, overwrite = true)
+                backupCreated = true
                 // PRAGMA rekey returns a row: rawQuery, not execSQL.
                 db.rawQuery("PRAGMA rekey = \"x'$hex'\"", null).use { it.moveToFirst() }
             }
-            keystoreManager.put(DB_RAW_KEY_FLAG, "1")
+            keystoreManager.putBlocking(DB_RAW_KEY_FLAG, "1")
             backup.delete()
             timber.log.Timber.i("DatabaseModule: re-keyed database to raw key")
             rawKey
         } catch (e: Exception) {
+            if (!backupCreated && canOpenWithKey(dbFile.path, rawKey)) {
+                runCatching { keystoreManager.putBlocking(DB_RAW_KEY_FLAG, "1") }
+                timber.log.Timber.i("DatabaseModule: recovered already-rekeyed database")
+                return rawKey
+            }
             timber.log.Timber.e(e, "DatabaseModule: raw-key migration failed — keeping passphrase")
-            if (backup.exists()) runCatching { backup.copyTo(dbFile, overwrite = true); backup.delete() }
+            if (backupCreated && backup.exists()) {
+                runCatching { backup.copyTo(dbFile, overwrite = true); backup.delete() }
+            }
             passphrase
         }
     }
 
-    private fun getOrCreateDbPassphrase(keystoreManager: KeystoreManager): ByteArray {
-        val existing = keystoreManager.get(DB_PASSPHRASE_KEY)
-        return if (existing != null) {
-            existing.toByteArray(Charsets.UTF_8)
-        } else {
-            val newPhrase = generatePassphrase()
-            keystoreManager.put(DB_PASSPHRASE_KEY, newPhrase)
-            newPhrase.toByteArray(Charsets.UTF_8)
+    private fun canOpenWithKey(dbPath: String, key: ByteArray): Boolean = runCatching {
+        net.zetetic.database.sqlcipher.SQLiteDatabase.openDatabase(
+            dbPath, key, null,
+            net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READONLY, null, null
+        ).use { db ->
+            db.rawQuery("SELECT count(*) FROM sqlite_master", null).use { it.moveToFirst() }
         }
+        true
+    }.getOrDefault(false)
+
+    private fun getOrCreateDbPassphrase(context: Context, keystoreManager: KeystoreManager): ByteArray {
+        val existing = keystoreManager.getOrThrow(DB_PASSPHRASE_KEY)
+        if (existing != null) {
+            return existing.toByteArray(Charsets.UTF_8)
+        }
+        val dbFile = context.getDatabasePath("warped.db")
+        check(!dbFile.exists()) {
+            "Encrypted database exists on disk but Keystore passphrase is missing; refusing to overwrite"
+        }
+        val newPhrase = generatePassphrase()
+        keystoreManager.putBlocking(DB_PASSPHRASE_KEY, newPhrase)
+        return newPhrase.toByteArray(Charsets.UTF_8)
     }
 
     private fun generatePassphrase(): String {
@@ -151,6 +182,12 @@ object DatabaseModule {
 
     @Provides
     fun provideLibraryDao(db: AppDatabase): LibraryDao = db.libraryDao()
+
+    @Provides
+    fun provideUserMemoryDao(db: AppDatabase): UserMemoryDao = db.userMemoryDao()
+
+    @Provides
+    fun provideMcpServerDao(db: AppDatabase): McpServerDao = db.mcpServerDao()
 
     @Provides
     @Singleton

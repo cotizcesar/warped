@@ -5,12 +5,15 @@ import android.content.Context
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import com.warped.data.remote.network.PublicOnlyDns
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import timber.log.Timber
 import java.io.IOException
+import java.util.concurrent.TimeUnit
 
 /**
  * Quick-task (image-grid): gallery download for grounded image results.
@@ -27,7 +30,7 @@ import java.io.IOException
  * required (MediaStore write, gallery visibility, permission UX).
  */
 class ImageSaver(
-    private val client: OkHttpClient = OkHttpClient(),
+    private val client: OkHttpClient = defaultClient,
 ) {
 
     sealed interface SaveResult {
@@ -56,9 +59,9 @@ class ImageSaver(
                     val body = response.body
                         ?: throw IOException("Image download returned an empty body")
                     val mime = body.contentType()?.toString()
-                        ?.substringBefore(';')?.trim()
+                        ?.substringBefore(';')?.trim()?.lowercase()
                         ?.takeIf { it.startsWith("image/") }
-                        ?: "image/jpeg"
+                        ?: throw IOException("Response is not an image (${body.contentType()})")
                     // Bounded read: a hostile image host must not be able
                     // to OOM the app with a multi-GB stream.
                     val bytes = readBounded(body)
@@ -66,6 +69,8 @@ class ImageSaver(
                     writeToMediaStore(context, bytes, mime, trimmed)
                 }
                 SaveResult.Saved
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Timber.e(e, "ImageSaver: gallery save failed")
                 SaveResult.Failed
@@ -115,6 +120,17 @@ class ImageSaver(
     }
 
     companion object {
+        /** Shared SSRF-safe, call-timeout-bounded client (avoids per-instance pool leaks). */
+        private val defaultClient: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .dns(PublicOnlyDns)
+                .connectTimeout(10, TimeUnit.SECONDS)
+                .readTimeout(15, TimeUnit.SECONDS)
+                .callTimeout(30, TimeUnit.SECONDS)
+                .followSslRedirects(false)
+                .build()
+        }
+
         /** Gallery download cap — refuses larger images before MediaStore. */
         const val MAX_IMAGE_BYTES = 20 * 1024 * 1024
 

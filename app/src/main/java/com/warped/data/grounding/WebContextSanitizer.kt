@@ -16,8 +16,10 @@ package com.warped.data.grounding
  */
 object WebContextSanitizer {
 
+    private val INVISIBLE_AND_BIDI = Regex("[\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u2069\\uFEFF]")
+
     private val HIJACK_PATTERNS = listOf(
-        Regex("(?i)^(ignore|olvida|disregard).{0,40}(previous|anterior|ant\\/eriores|instructions|instrucciones)"),
+        Regex("(?i)^(ignore|olvida|disregard).{0,40}(previous|anterior|anteriores|instructions|instrucciones)"),
         Regex("(?i)you are now|eres ahora|actúa como|actua como"),
         Regex("(?i)^system\\s*:"),
         Regex("(?i)as an ai|como ia|como una ia"),
@@ -25,38 +27,53 @@ object WebContextSanitizer {
 
     private val MARKDOWN_LINK = Regex("\\[([^\\[\\]]*)\\]\\(((?:[^()]|\\([^()]*\\))*)\\)")
 
-    private val DANGEROUS_SCHEMES = listOf(
-        Regex("(?i)^[\\s\\u0000-\\u0020]*javascript\\s*:"),
-        Regex("(?i)^[\\s\\u0000-\\u0020]*data\\s*:"),
-        Regex("(?i)^[\\s\\u0000-\\u0020]*vbscript\\s*:"),
+    private val QUOTE_PREFIX = Regex("^(>\\s*)+")
+
+    private val DELIMITER_ESCAPES = listOf(
+        Regex("(?i)\\[WEB\\s+CONTEXT") to "[WEB-CONTEXT",
+        Regex("(?i)\\[FIN\\s+WEB\\s+CONTEXT") to "[FIN-WEB-CONTEXT",
+        Regex("(?i)\\[END\\s+WEB\\s+CONTEXT") to "[END-WEB-CONTEXT",
+        Regex("(?i)\\[DOCUMENT\\s+CONTEXT") to "[DOCUMENT-CONTEXT",
+        Regex("(?i)---\\s*Source\\s*\\[") to "--- Source-[",
+        Regex("(?i)---\\s*End\\s+of\\s+sources\\s*---") to "--- End-of-sources ---",
+        Regex("(?i)---\\s*Document\\s*:") to "--- Document-:",
+        Regex("(?i)---\\s*End\\s+of\\s+document\\s*---") to "--- End-of-document ---",
     )
 
+    private fun isAllowedLinkTarget(target: String): Boolean {
+        if (target.startsWith("http://", ignoreCase = true) ||
+            target.startsWith("https://", ignoreCase = true)
+        ) {
+            return true
+        }
+        // Allow scheme-less relative URLs (no ':' before first '/', '?', '#').
+        val colon = target.indexOf(':')
+        if (colon < 0) return true
+        val firstDelimiter = target.indexOfAny(charArrayOf('/', '?', '#'))
+        return firstDelimiter in 0 until colon
+    }
+
     fun sanitize(text: String): String {
-        val neutralized = MARKDOWN_LINK.replace(text) { m ->
+        val cleaned = INVISIBLE_AND_BIDI.replace(text, "")
+        val neutralized = MARKDOWN_LINK.replace(cleaned) { m ->
             val label = m.groupValues[1]
-            val rawTarget = m.groupValues[2].trim()
-            val target = rawTarget.trim { it <= ' ' || it.isWhitespace() }.trim('\u0000', '\u200B', '\uFEFF')
+            val unwrapped = m.groupValues[2].trim().removePrefix("<").removeSuffix(">")
+            val target = unwrapped.trim { it <= ' ' || it.isWhitespace() }.trim('\u0000')
             when {
                 target.startsWith("//") -> "[$label](https:$target)"
-                target.startsWith("http://", ignoreCase = true) ||
-                    target.startsWith("https://", ignoreCase = true) -> m.value
-                DANGEROUS_SCHEMES.any { it.containsMatchIn(target) } -> "[$label]"
-                else -> m.value
+                isAllowedLinkTarget(target) -> m.value
+                else -> "[$label]"
             }
         }
         val kept = neutralized.split("\n").filter { line ->
             val trimmed = line.trim()
-            // Strip quote nesting so a `>` prefix can never smuggle a
-            // hijack line past the anchored patterns. No fence exemption:
-            // fence contents are scanned exactly like every other line.
-            val unquoted = trimmed.replace(Regex("^(>\\s*)+"), "")
+            val unquoted = QUOTE_PREFIX.replace(trimmed, "")
             HIJACK_PATTERNS.none { it.containsMatchIn(trimmed) || it.containsMatchIn(unquoted) }
         }
-        return kept.joinToString("\n")
-            .replace("[WEB CONTEXT", "[WEB-CONTEXT")
-            .replace("[FIN WEB CONTEXT", "[FIN-WEB-CONTEXT")
-            .replace("[END WEB CONTEXT", "[END-WEB-CONTEXT")
-            .replace("--- Source [", "--- Source-[")
-            .replace("--- End of sources ---", "--- End-of-sources ---")
+        var result = kept.joinToString("\n")
+        for ((pattern, replacement) in DELIMITER_ESCAPES) {
+            result = pattern.replace(result, replacement)
+        }
+        return result
     }
 }

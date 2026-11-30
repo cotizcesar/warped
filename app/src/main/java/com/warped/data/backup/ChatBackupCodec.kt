@@ -12,6 +12,8 @@ import com.warped.domain.model.Role
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.decodeFromStream
+import kotlinx.serialization.json.encodeToStream
 import java.time.Instant
 import java.time.ZoneId
 import java.time.ZoneOffset
@@ -183,6 +185,40 @@ object ChatBackupCodec {
 
     // ----------------------------------------------------------------- import
 
+    private fun isSafeSourceUrl(url: String): Boolean {
+        val trimmed = url.trim()
+        return trimmed.startsWith("http://", ignoreCase = true) ||
+            trimmed.startsWith("https://", ignoreCase = true) ||
+            trimmed.startsWith("doc:", ignoreCase = true)
+    }
+
+    private fun safeHttpUrlOrNull(url: String?): String? {
+        val trimmed = url?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return trimmed.takeIf {
+            it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
+        }
+    }
+
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    fun encodeToStream(file: ChatBackupFile, output: java.io.OutputStream) {
+        kotlinx.serialization.json.Json.encodeToStream(ChatBackupFile.serializer(), file, output)
+    }
+
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    fun decodeFromStream(input: java.io.InputStream): BackupDecodeResult {
+        val file = try {
+            json.decodeFromStream(ChatBackupFile.serializer(), input)
+        } catch (_: SerializationException) {
+            return BackupDecodeResult.Failure(BackupError.MALFORMED)
+        } catch (_: IllegalArgumentException) {
+            return BackupDecodeResult.Failure(BackupError.MALFORMED)
+        }
+        if (file.format != FORMAT) return BackupDecodeResult.Failure(BackupError.NOT_A_BACKUP)
+        if (file.schemaVersion < 1) return BackupDecodeResult.Failure(BackupError.NOT_A_BACKUP)
+        if (file.schemaVersion > SCHEMA_VERSION) return BackupDecodeResult.Failure(BackupError.UNSUPPORTED_VERSION)
+        return BackupDecodeResult.Success(file)
+    }
+
     fun decode(text: String): BackupDecodeResult {
         val file = try {
             json.decodeFromString(ChatBackupFile.serializer(), text)
@@ -228,14 +264,14 @@ object ChatBackupCodec {
             messages = c.messages
                 .filter { it.content.isNotEmpty() || it.images.isNotEmpty() || !it.transcript.isNullOrEmpty() }
                 .map { m ->
-                    val details = m.sources.filter { it.url.isNotBlank() }.map { s ->
+                    val details = m.sources.filter { isSafeSourceUrl(it.url) }.map { s ->
                         GroundedSource(
-                            url = s.url,
+                            url = s.url.trim(),
                             extractedText = s.extractedText,
                             status = s.status.toGroundedSourceStatusSafe(),
                             ogTitle = s.ogTitle,
                             ogDescription = s.ogDescription,
-                            ogImageUrl = s.ogImageUrl,
+                            ogImageUrl = safeHttpUrlOrNull(s.ogImageUrl),
                             snippet = s.snippet,
                         )
                     }

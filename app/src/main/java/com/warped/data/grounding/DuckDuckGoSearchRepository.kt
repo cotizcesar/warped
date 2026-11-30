@@ -8,6 +8,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.jsoup.Jsoup
@@ -89,12 +90,11 @@ class DuckDuckGoSearchRepository @Inject constructor(
         .readTimeout(15, TimeUnit.SECONDS)
         .callTimeout(30, TimeUnit.SECONDS)
         .followRedirects(false)
+        .followSslRedirects(false)
         .apply {
-            // Same stripped-client policy as WebPageFetcher: the fetch
-            // request carries no endpoint tag, but strip AuthInterceptor
-            // anyway so endpoint Authorization headers can never leak to
-            // duckduckgo.com.
-            interceptors().removeAll { it is AuthInterceptor }
+            // Strip auth and logging interceptors so API keys never leak and
+            // search query URLs (?q=...) are never logged even in debug builds.
+            interceptors().clear()
         }
         .build()
 
@@ -173,7 +173,17 @@ class DuckDuckGoSearchRepository @Inject constructor(
             if (!response.isSuccessful) {
                 throw IOException("DDG search failed with HTTP ${response.code}")
             }
-            return response.body?.string().orEmpty()
+            val body = response.body ?: return ""
+            val sink = okio.Buffer()
+            var remaining = 512L * 1024L
+            val source = body.source()
+            while (remaining > 0) {
+                val read = source.read(sink, minOf(8192L, remaining))
+                if (read == -1L) break
+                remaining -= read
+            }
+            val charset = body.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
+            return sink.readString(charset)
         }
     }
 
@@ -225,6 +235,13 @@ class DuckDuckGoSearchRepository @Inject constructor(
         if (!candidate.startsWith("http://", ignoreCase = true) &&
             !candidate.startsWith("https://", ignoreCase = true)
         ) {
+            return null
+        }
+        // Reject newlines / control characters / malformed URLs decoded from uddg.
+        if (candidate.any { it == '\r' || it == '\n' || it < ' ' || it == '\u007F' }) {
+            return null
+        }
+        if (candidate.toHttpUrlOrNull() == null) {
             return null
         }
         return candidate

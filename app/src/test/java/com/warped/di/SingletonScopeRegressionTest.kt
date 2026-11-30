@@ -44,14 +44,10 @@ class SingletonScopeRegressionTest {
 
     @Test
     fun `network module okhttp bindings are singleton-scoped`() {
-        val singletonBindings = setOf(
-            "provideOkHttpClient",
-            "provideSseOkHttpClient",
-        )
         val methods = NetworkModule::class.java.declaredMethods
-            .filter { it.name in singletonBindings }
-        // Positive control: both bindings must exist to be pinned.
-        assertThat(methods.map { it.name }).containsExactlyElementsIn(singletonBindings)
+            .filter { it.returnType == okhttp3.OkHttpClient::class.java }
+        // Positive control: shared OkHttpClient binding must exist to be pinned.
+        assertThat(methods.map { it.name }).contains("provideOkHttpClient")
         for (method in methods) {
             assertThat(method.getAnnotation(Singleton::class.java)).isNotNull()
         }
@@ -101,7 +97,7 @@ class SingletonScopeRegressionTest {
     @Test
     fun `network module uses application context only`() {
         val module = File(sourceRoot(), "di/NetworkModule.kt").readText()
-        assertThat(module).contains("ApplicationContext") // positive control
+        assertThat(module).contains("SingletonComponent") // positive control
         assertThat(module).doesNotContain("ActivityContext")
     }
 

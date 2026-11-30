@@ -40,7 +40,7 @@ object DocumentReader {
      */
     fun gate(mime: String?, filename: String): Boolean {
         val clean = mime?.trim()?.substringBefore(';')?.trim()?.lowercase().orEmpty()
-        if (clean.isNotEmpty()) {
+        if (clean.isNotEmpty() && clean != "application/octet-stream") {
             return clean == "text/plain" || clean == "text/markdown" || clean.startsWith("text/")
         }
         val lower = filename.lowercase()

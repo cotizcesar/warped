@@ -27,22 +27,33 @@ class ModelBenchmarkWorker @AssistedInject constructor(
     @Assisted workerParams: WorkerParameters,
     @Named(LlmHelperQualifiers.LITE_RT_LM) private val helper: LlmModelHelper,
     private val benchmarkRepo: BenchmarkRepository,
+    private val engineManager: com.warped.data.local.inference.EngineManager,
 ) : CoroutineWorker(context, workerParams) {
 
     private val notifier = BenchmarkNotifier(applicationContext)
 
     override suspend fun doWork(): Result {
+        // Never hijack the single native engine while a Chat or Local API turn is actively running.
+        if (engineManager.isGenerating() || engineManager.isApiGenerationActive()) {
+            Timber.w("Benchmark: engine busy with active generation — retrying later")
+            return Result.retry()
+        }
         val modelPath = inputData.getString(KEY_MODEL_PATH) ?: return Result.failure()
         val modelId = inputData.getString(KEY_MODEL_ID) ?: return Result.failure()
         val temperature = inputData.getFloat(KEY_TEMPERATURE, 0.7f)
         val topK = inputData.getInt(KEY_TOP_K, 40)
         val maxTokens = inputData.getInt(KEY_MAX_TOKENS, 512)
-        val trials = inputData.getInt(KEY_TRIALS, 3)
+        val trials = inputData.getInt(KEY_TRIALS, 3).coerceIn(1, 10)
         val config = BenchmarkConfig(temperature, topK, maxTokens, trials)
         val configHash = config.hash()
 
-        runCatching { setForeground(notifier.foregroundInfo("Starting benchmark", 0)) }
-            .onFailure { Timber.w(it, "setForeground denied; continuing without notification") }
+        val foregroundAllowed = runCatching {
+            setForeground(notifier.foregroundInfo("Starting benchmark", 0))
+            true
+        }.getOrElse {
+            Timber.w(it, "setForeground denied; continuing without notification")
+            false
+        }
 
         val prompt = runCatching {
             applicationContext.assets.open("benchmark_prompt.txt").bufferedReader().use { it.readText() }
@@ -65,7 +76,7 @@ class ModelBenchmarkWorker @AssistedInject constructor(
         val initOk = runCatching { helper.initialize(modelPath) }.isSuccess
         if (!initOk) {
             Timber.e("Benchmark: helper.initialize failed for %s", modelPath)
-            return Result.retry()
+            return if (runAttemptCount < 3) Result.retry() else Result.failure()
         }
         val initTimeMs = SystemClock.elapsedRealtime() - initStart
 
@@ -75,49 +86,54 @@ class ModelBenchmarkWorker @AssistedInject constructor(
 
         val inputTokens = (prompt.length / 4).coerceAtLeast(1)
 
-        for (trial in 1..trials) {
-            setForegroundAsync(notifier.foregroundInfo("Trial $trial/$trials", trial * 100 / trials))
-            val sampler = MemorySampler.start()
-            val prefillStart = SystemClock.elapsedRealtime()
-            var firstDeltaAt = -1L
-            var tokenCount = 0
-
-            try {
-                helper.runInference(request, enableThinking = false).collect { token ->
-                    when (token) {
-                        is StreamToken.Delta -> {
-                            if (firstDeltaAt < 0) firstDeltaAt = SystemClock.elapsedRealtime()
-                            tokenCount++
-                        }
-                        is StreamToken.Done -> Unit
-                        is StreamToken.Error -> throw IllegalStateException(token.message)
-                        // 47-02: tool status is not text — ignored by benchmarks.
-                        is StreamToken.ToolStatus -> Unit
-                        // 47-03: remote-loop completion records carry no text.
-                        is StreamToken.ToolCompleted -> Unit
-                        // Phase 57 UI-review: typed tools-unsupported
-                        // notice carries no text — ignored by benchmarks.
-                        is StreamToken.ToolsUnsupported -> Unit
-                        // Quick-task (live-thinking): native thought carries
-                        // no answer text — ignored by benchmarks.
-                        is StreamToken.Thinking -> Unit
-                    }
+        try {
+            for (trial in 1..trials) {
+                helper.resetConversation()
+                if (foregroundAllowed) {
+                    runCatching { setForegroundAsync(notifier.foregroundInfo("Trial $trial/$trials", trial * 100 / trials)) }
                 }
-            } catch (e: Exception) {
-                Timber.e(e, "Benchmark: trial %d failed", trial)
-                sampler.stop()
-                return Result.retry()
-            }
-            val end = SystemClock.elapsedRealtime()
-            sampler.stop()
+                val sampler = MemorySampler.start()
+                val prefillStart = SystemClock.elapsedRealtime()
+                var firstDeltaAt = -1L
+                var tokenCount = 0
 
-            val prefillMs = if (firstDeltaAt > 0) firstDeltaAt - prefillStart else (end - prefillStart)
-            val decodeMs = if (firstDeltaAt > 0) end - firstDeltaAt else 0L
-            val prefillTps = if (prefillMs > 0) inputTokens * 1000.0 / prefillMs else 0.0
-            val decodeTps = if (decodeMs > 0) tokenCount * 1000.0 / decodeMs else 0.0
-            prefillSum += prefillTps
-            decodeSum += decodeTps
-            peakMem = maxOf(peakMem, sampler.peakBytes())
+                try {
+                    helper.runInference(request, enableThinking = false).collect { token ->
+                        when (token) {
+                            is StreamToken.Delta -> {
+                                if (firstDeltaAt < 0) firstDeltaAt = SystemClock.elapsedRealtime()
+                                tokenCount++
+                            }
+                            is StreamToken.Done -> Unit
+                            is StreamToken.Error -> throw IllegalStateException(token.message)
+                            is StreamToken.ToolStatus,
+                            is StreamToken.ToolCompleted,
+                            is StreamToken.ToolsUnsupported,
+                            is StreamToken.Thinking -> Unit
+                        }
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    runCatching { helper.stopResponse() }
+                    sampler.stop()
+                    throw e
+                } catch (e: Exception) {
+                    Timber.e(e, "Benchmark: trial %d failed", trial)
+                    sampler.stop()
+                    return if (runAttemptCount < 3) Result.retry() else Result.failure()
+                }
+                val end = SystemClock.elapsedRealtime()
+                sampler.stop()
+
+                val prefillMs = if (firstDeltaAt > 0) firstDeltaAt - prefillStart else (end - prefillStart)
+                val decodeMs = if (firstDeltaAt > 0) end - firstDeltaAt else 0L
+                val prefillTps = if (prefillMs > 0) inputTokens * 1000.0 / prefillMs else 0.0
+                val decodeTps = if (decodeMs > 0) tokenCount * 1000.0 / decodeMs else 0.0
+                prefillSum += prefillTps
+                decodeSum += decodeTps
+                peakMem = maxOf(peakMem, sampler.peakBytes())
+            }
+        } finally {
+            runCatching { helper.resetConversation() }
         }
 
         val result = BenchmarkResult(
@@ -130,7 +146,9 @@ class ModelBenchmarkWorker @AssistedInject constructor(
             createdAt = System.currentTimeMillis(),
         )
         benchmarkRepo.insert(result)
-        setForegroundAsync(notifier.foregroundInfo("Benchmark complete", 100))
+        if (foregroundAllowed) {
+            runCatching { setForegroundAsync(notifier.foregroundInfo("Benchmark complete", 100)) }
+        }
         return Result.success(
             workDataOf(
                 "prefillTokPerSec" to result.prefillTokPerSec,

@@ -36,8 +36,28 @@ class RemoteProviderHelper(
     override fun runInference(request: ChatRequest, enableThinking: Boolean): Flow<StreamToken> = flow {
         val provider = providerFactory()
         active = provider
+        val effectiveRequest = request.copy(
+            parameters = request.parameters.copy(reasoningEnabled = enableThinking),
+        )
         try {
-            provider.chat(request).collect { emit(it) }
+            if (enableThinking) {
+                provider.chat(effectiveRequest).collect { emit(it) }
+            } else {
+                val thinkFilter = ThinkStripFilter()
+                provider.chat(effectiveRequest).collect { token ->
+                    when (token) {
+                        is StreamToken.Delta -> {
+                            val clean = thinkFilter.filterDelta(token.content)
+                            if (clean.isNotEmpty()) emit(StreamToken.Delta(clean))
+                        }
+                        is StreamToken.Done -> {
+                            emit(StreamToken.Done(stats = token.stats, reasoning = null))
+                        }
+                        is StreamToken.Thinking -> Unit
+                        else -> emit(token)
+                    }
+                }
+            }
         } finally {
             if (active === provider) active = null
         }

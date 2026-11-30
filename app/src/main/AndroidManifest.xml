@@ -9,12 +9,24 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Normal install-time permission required by AlarmClock ACTION_SET_ALARM / ACTION_SET_TIMER intents. -->
+    <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
     <!-- WR-05: RECORD_AUDIO implies a microphone hardware requirement at
          Play filtering time. The app is engineered for graceful
          no-recognizer fallback (VOICE-03, speechAvailable gate), so declare
          the feature as not required to stay installable on mic-less
          devices. -->
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
+
+    <!-- Android 11+ package visibility for on-device speech recognition & TTS (Live Voice / Dictation / Read Aloud) -->
+    <queries>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
     <!-- Removed 2026-10-01 (pre-public audit): SCHEDULE_EXACT_ALARM
          (no alarm code), ACCESS_FINE/COARSE_LOCATION (zero code usage).
          Re-add only with a real feature + runtime request. RECORD_AUDIO

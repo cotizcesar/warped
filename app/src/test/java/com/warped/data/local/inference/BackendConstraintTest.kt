@@ -180,4 +180,50 @@ class BackendConstraintTest {
             )
         }
     }
+
+    @Test
+    fun `preferredBackend cpu overrides GPU probe`() {
+        val engine = mockk<LiteRTLmEngine>(relaxed = true)
+        val detector = mockk<BackendDetector>(relaxed = true)
+        val allowlist = mockk<com.warped.data.repository.ModelAllowlistRepository>(relaxed = true)
+        every { detector.probeBackend() } returns BackendType.GPU
+        every { allowlist.findByModelFile("gemma-4-E2B-it.litertlm") } returns AllowlistedModel(
+            name = "gemma-4-E2B-it",
+            displayName = "Gemma 4 E2B IT",
+            modelFile = "gemma-4-E2B-it.litertlm",
+            sizeInBytes = 2588147712L,
+            preferredBackend = "cpu"
+        )
+        val m = EngineManager(engine, detector, mockk(relaxed = true), mockk(relaxed = true), allowlist)
+        val file = File(tempDir, "gemma-4-E2B-it.litertlm").also { it.writeText("weights") }
+
+        assertThat(m.backendFor(file)).isEqualTo(BackendType.CPU)
+    }
+
+    @Test
+    fun `generic GPU init failure automatically falls back to CPU`() {
+        val engine = mockk<LiteRTLmEngine>(relaxed = true)
+        val detector = mockk<BackendDetector>(relaxed = true)
+        val allowlist = mockk<com.warped.data.repository.ModelAllowlistRepository>(relaxed = true)
+        every { detector.probeBackend() } returns BackendType.GPU
+        every { allowlist.findByModelFile(any()) } returns AllowlistedModel(
+            name = "custom-model",
+            displayName = "Custom",
+            modelFile = "custom.litertlm",
+            sizeInBytes = 800_000_000L,
+            preferredBackend = "gpu"
+        )
+        every {
+            engine.init(any(), BackendType.GPU, any(), any(), any())
+        } throws RuntimeException("Failed to create engine: UNKNOWN: OpenCL compile failed")
+
+        val m = EngineManager(engine, detector, mockk(relaxed = true), mockk(relaxed = true), allowlist)
+        val file = File(tempDir, "custom.litertlm").also { it.writeText("weights") }
+
+        m.switchToLiteRT(file.absolutePath)
+
+        assertThat(m.getActiveEngine()?.backend).isEqualTo(BackendType.CPU)
+        verify { engine.init(file.absolutePath, BackendType.GPU, null, null, false) }
+        verify { engine.init(file.absolutePath, BackendType.CPU, null, null, false) }
+    }
 }

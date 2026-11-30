@@ -424,7 +424,16 @@ class LiteRTLmLoopTest {
         )
         val tokens = flow<StreamToken> { drive(transport) }.toList().withoutStats()
 
-        assertThat(tokens).containsExactly(
+        // Collapsible tool-call records are emitted for every executed tool call.
+        val completed = tokens.filterIsInstance<StreamToken.ToolCompleted>()
+        assertThat(completed.map { it.record?.toolName })
+            .containsExactly("web_search", "web_fetch")
+            .inOrder()
+        assertThat(completed.map { it.record?.resultSummary })
+            .containsExactly("Source [1] search", "Source [1] fetch")
+            .inOrder()
+
+        assertThat(tokens.filterNot { it is StreamToken.ToolCompleted }).containsExactly(
             // Quick-task (live-thinking): turn-1 native thought streams
             // live ahead of the tool calls it triggers.
             StreamToken.Thinking("need fresh info"),

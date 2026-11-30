@@ -23,7 +23,9 @@ class GenerationKeepAlive @Inject constructor(
     val isActive: Boolean get() = active.get() > 0
 
     fun begin() {
-        if (active.incrementAndGet() == 1) {
+        val count = active.incrementAndGet()
+        globalActive.incrementAndGet()
+        if (count == 1) {
             try {
                 context.startForegroundService(Intent(context, GenerationService::class.java))
             } catch (e: Exception) {
@@ -33,13 +35,26 @@ class GenerationKeepAlive @Inject constructor(
     }
 
     fun end() {
-        if (active.decrementAndGet() <= 0) {
-            active.set(0)
+        val remaining = active.updateAndGet { (it - 1).coerceAtLeast(0) }
+        globalActive.updateAndGet { (it - 1).coerceAtLeast(0) }
+        if (remaining == 0) {
+            // Never call stopService() right after startForegroundService() — if
+            // onStartCommand() hasn't run yet, Android 12+ throws a fatal
+            // ForegroundServiceDidNotStartInTimeException. Sending ACTION_STOP
+            // lets GenerationService call startForeground() first, then stopSelf().
             try {
-                context.stopService(Intent(context, GenerationService::class.java))
+                context.startService(
+                    Intent(context, GenerationService::class.java).setAction(GenerationService.ACTION_STOP)
+                )
             } catch (e: Exception) {
-                Timber.w(e, "GenerationKeepAlive: stop failed")
+                // If backgrounded when end() runs, GenerationService checks hasActiveTurns on start.
+                Timber.d(e, "GenerationKeepAlive: deferred stop via flag")
             }
         }
+    }
+
+    companion object {
+        private val globalActive = AtomicInteger(0)
+        val hasActiveTurns: Boolean get() = globalActive.get() > 0
     }
 }

@@ -50,7 +50,6 @@ class LibraryRepositoryImpl @Inject constructor(
         val parsed = uri.toUri()
         when (val read = read(parsed)) {
             is Read.Ok -> {
-                persistGrant(parsed)
                 val chunks = LibraryIndexing.index(read.text)
                 if (chunks.isEmpty()) return@withContext LibraryImportResult.Failed(read.name)
                 val now = System.currentTimeMillis()
@@ -66,6 +65,7 @@ class LibraryRepositoryImpl @Inject constructor(
                     updatedAt = now,
                 )
                 val id = dao.insertDocumentWithChunks(doc, chunks.map { it.toEntity() })
+                persistGrant(parsed)
                 LibraryImportResult.Ok(doc.copy(id = id).toDomain())
             }
             is Read.Unsupported -> LibraryImportResult.Unsupported(read.name)
@@ -97,7 +97,10 @@ class LibraryRepositoryImpl @Inject constructor(
     override suspend fun delete(documentId: Long) = withContext(Dispatchers.IO) {
         val doc = dao.getDocument(documentId)
         dao.deleteDocument(documentId)
-        doc?.sourceUri?.let { releaseGrant(it.toUri()) }
+        val uri = doc?.sourceUri
+        if (uri != null && dao.countBySourceUri(uri) == 0) {
+            releaseGrant(uri.toUri())
+        }
         Unit
     }
 
@@ -163,18 +166,29 @@ class LibraryRepositoryImpl @Inject constructor(
         name = DocumentPrompt.sanitizeFilename(name)
         if (!DocumentReader.gate(mime, name)) return Read.Unsupported(name)
         return try {
-            val buf = CharArray(MAX_IMPORT_CHARS + 1)
+            val sb = StringBuilder(4096)
+            val chunk = CharArray(16 * 1024)
             var total = 0
+            var truncated = false
             context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { reader ->
-                while (total < buf.size) {
-                    val n = reader.read(buf, total, buf.size - total)
+                while (true) {
+                    val n = reader.read(chunk, 0, chunk.size)
                     if (n == -1) break
-                    total += n
+                    val remaining = MAX_IMPORT_CHARS - total
+                    if (remaining <= 0) {
+                        truncated = true
+                        break
+                    }
+                    val toCopy = minOf(n, remaining)
+                    sb.append(chunk, 0, toCopy)
+                    total += toCopy
+                    if (n > remaining) {
+                        truncated = true
+                        break
+                    }
                 }
             } ?: return Read.Failed(name)
-            val truncated = total > MAX_IMPORT_CHARS
-            val raw = String(buf, 0, minOf(total, MAX_IMPORT_CHARS))
-            val text = DocumentPrompt.sanitize(raw.replace("\r\n", "\n").replace('\r', '\n'))
+            val text = DocumentPrompt.sanitize(sb.toString().replace("\r\n", "\n").replace('\r', '\n'))
             if (text.isBlank()) return Read.Failed(name)
             if (sizeBytes < 0) sizeBytes = total.toLong()
             Read.Ok(name, mime, sizeBytes, text, truncated)

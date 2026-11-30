@@ -40,6 +40,7 @@ class ProviderRouter @Inject constructor(
     private val multiUrlFetcher: MultiUrlFetcher? = null,
     private val webPageFetcher: WebPageFetcher? = null,
     private val advancedPreferences: AdvancedPreferences? = null,
+    private val unifiedToolExecutor: com.warped.data.agentic.UnifiedToolExecutor? = null,
 ) {
     /**
      * Legacy RPC path: returns the per-endpoint [LlmProvider] used for
@@ -73,7 +74,8 @@ class ProviderRouter @Inject constructor(
                 ddg = ddg,
                 multiUrlFetcher = multiUrlFetcher,
                 webPageFetcher = webPageFetcher,
-                advancedPreferences = advancedPreferences
+                advancedPreferences = advancedPreferences,
+                unifiedToolExecutor = unifiedToolExecutor,
             )
             ProviderType.ANTHROPIC -> AnthropicProvider(
                 baseUrl = endpoint.url,
@@ -83,7 +85,8 @@ class ProviderRouter @Inject constructor(
                 ddg = ddg,
                 multiUrlFetcher = multiUrlFetcher,
                 webPageFetcher = webPageFetcher,
-                advancedPreferences = advancedPreferences
+                advancedPreferences = advancedPreferences,
+                unifiedToolExecutor = unifiedToolExecutor,
             )
             ProviderType.OLLAMA -> OllamaProvider(
                 baseUrl = endpoint.url,
@@ -92,7 +95,8 @@ class ProviderRouter @Inject constructor(
                 ddg = ddg,
                 multiUrlFetcher = multiUrlFetcher,
                 webPageFetcher = webPageFetcher,
-                advancedPreferences = advancedPreferences
+                advancedPreferences = advancedPreferences,
+                unifiedToolExecutor = unifiedToolExecutor,
             )
             ProviderType.LM_STUDIO -> LMStudioProvider(
                 baseUrl = endpoint.url,
@@ -102,7 +106,8 @@ class ProviderRouter @Inject constructor(
                 ddg = ddg,
                 multiUrlFetcher = multiUrlFetcher,
                 webPageFetcher = webPageFetcher,
-                advancedPreferences = advancedPreferences
+                advancedPreferences = advancedPreferences,
+                unifiedToolExecutor = unifiedToolExecutor,
             )
             ProviderType.CUSTOM -> CustomProvider(
                 baseUrl = endpoint.url,
@@ -112,7 +117,8 @@ class ProviderRouter @Inject constructor(
                 ddg = ddg,
                 multiUrlFetcher = multiUrlFetcher,
                 webPageFetcher = webPageFetcher,
-                advancedPreferences = advancedPreferences
+                advancedPreferences = advancedPreferences,
+                unifiedToolExecutor = unifiedToolExecutor,
             )
             ProviderType.LOCAL, ProviderType.LITE_RT_LM -> liteRTLmProvider.get()
         }

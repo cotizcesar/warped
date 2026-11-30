@@ -28,12 +28,10 @@ class EndpointRepositoryImpl @Inject constructor(
 
     override suspend fun saveEndpoint(endpoint: Endpoint): Long {
         val existing = if (endpoint.id != 0L) endpointDao.getById(endpoint.id) else null
-        val keyRef = existing?.encryptedApiKeyRef ?: "api_key_${endpoint.id}"
-        val id = endpointDao.upsert(endpoint.toEntity(encryptedApiKeyRef = keyRef))
-        if (endpoint.isActive) {
-            endpointDao.activate(id)
-        }
-        return id
+        return endpointDao.saveWithKeyRefAndActivation(
+            entity = endpoint.toEntity(encryptedApiKeyRef = existing?.encryptedApiKeyRef),
+            existingKeyRef = existing?.encryptedApiKeyRef,
+        )
     }
 
     override suspend fun deleteEndpoint(endpointId: Long) {
@@ -43,7 +41,6 @@ class EndpointRepositoryImpl @Inject constructor(
     }
 
     override suspend fun activateEndpoint(endpointId: Long) {
-        endpointDao.deactivateAll()
-        endpointDao.activate(endpointId)
+        endpointDao.activateOnly(endpointId)
     }
 }

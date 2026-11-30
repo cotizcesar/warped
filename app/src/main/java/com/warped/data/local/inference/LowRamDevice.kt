@@ -11,8 +11,8 @@ object LowRamDevice {
     /** ≤3 GiB total RAM counts as low-RAM even without the Go flag. */
     const val LOW_RAM_TOTAL_BYTES: Long = 3L * 1024L * 1024L * 1024L
 
-    /** KV-cache cap (tokens) for low-RAM devices; null = model default. */
-    const val LOW_RAM_MAX_NUM_TOKENS: Int = 4096
+    /** KV-cache cap (tokens) for low-RAM devices (matches ULTRA_LOW preset & LlamaCppEngine). */
+    const val LOW_RAM_MAX_NUM_TOKENS: Int = 1024
 
     @Volatile
     private var cached: Boolean? = null

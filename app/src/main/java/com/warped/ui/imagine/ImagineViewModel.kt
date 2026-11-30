@@ -10,7 +10,9 @@ import androidx.work.WorkManager
 import com.warped.data.local.imagegen.ImageBundleDownloadWorker
 import com.warped.data.local.imagegen.ImageBundles
 import com.warped.data.local.imagegen.ImageGenerationEngine
+import com.warped.data.local.imagegen.ImageQuality
 import com.warped.data.local.imagegen.PromptSafety
+import com.warped.data.local.preferences.AdvancedPreferences
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
@@ -33,6 +35,7 @@ data class ImagineUiState(
     val downloadError: String? = null,
     val prompt: String = "",
     val seed: Long? = null,
+    val quality: ImageQuality = ImageQuality.DEFAULT,
     val generating: Boolean = false,
     val progress: Float = 0f,
     val phase: String = "",
@@ -49,6 +52,7 @@ enum class ImagineError { BLOCKED_PROMPT, THERMAL, MEMORY, FAILED }
 class ImagineViewModel @Inject constructor(
     @param:ApplicationContext private val context: Context,
     private val engine: ImageGenerationEngine,
+    private val advancedPreferences: AdvancedPreferences,
 ) : ViewModel() {
 
     private val workManager = WorkManager.getInstance(context)
@@ -75,6 +79,11 @@ class ImagineViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
+            advancedPreferences.imageQuality.collect { q ->
+                _ui.update { it.copy(quality = q) }
+            }
+        }
+        viewModelScope.launch {
             engine.state.collect { s ->
                 if (s is ImageGenerationEngine.State.Running) {
                     val p = s.progress
@@ -88,6 +97,8 @@ class ImagineViewModel @Inject constructor(
             }
         }
     }
+
+    fun refreshGallery() = refresh()
 
     private fun refresh() {
         viewModelScope.launch {
@@ -112,6 +123,11 @@ class ImagineViewModel @Inject constructor(
 
     fun setSeed(seed: Long?) = _ui.update { it.copy(seed = seed) }
 
+    fun setQuality(quality: ImageQuality) {
+        _ui.update { it.copy(quality = quality) }
+        viewModelScope.launch { advancedPreferences.setImageQuality(quality) }
+    }
+
     fun generate() {
         val state = _ui.value
         if (state.generating || state.prompt.isBlank()) return
@@ -124,7 +140,7 @@ class ImagineViewModel @Inject constructor(
         viewModelScope.launch {
             val started = System.currentTimeMillis()
             try {
-                val file = engine.generate(state.prompt.trim(), seed)
+                val file = engine.generate(state.prompt.trim(), seed, quality = state.quality)
                 _ui.update {
                     it.copy(lastImage = file, lastSeed = seed, lastElapsedMs = System.currentTimeMillis() - started)
                 }
@@ -135,6 +151,13 @@ class ImagineViewModel @Inject constructor(
                 _ui.update { it.copy(error = if (e.message == "THERMAL") ImagineError.THERMAL else ImagineError.FAILED) }
             } catch (e: OutOfMemoryError) {
                 _ui.update { it.copy(error = ImagineError.MEMORY) }
+            } catch (e: IllegalArgumentException) {
+                if (e.message?.contains("requested cancel", ignoreCase = true) == true) {
+                    Timber.d("ImageGen: LiteRT cancelled")
+                } else {
+                    Timber.e(e, "ImageGen: invalid arg")
+                    _ui.update { it.copy(error = ImagineError.FAILED) }
+                }
             } catch (e: Exception) {
                 Timber.e(e, "ImageGen: failed")
                 _ui.update { it.copy(error = ImagineError.FAILED) }
