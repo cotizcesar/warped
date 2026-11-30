@@ -29,20 +29,11 @@ import javax.inject.Inject
  * Hosts the Local API server while it is switched on, with a persistent
  * "Local API running on HOST:PORT" notification and a Stop action.
  *
- * Foreground service type — `specialUse` (API 34+), declared in the manifest
- * with `PROPERTY_SPECIAL_USE_FGS_SUBTYPE`. Why not the others:
- * - `dataSync`: for bounded uploads/downloads/backups, capped at 6 h/day on
- *   API 35 and times out — a request/response server is not a data transfer.
- * - `connectedDevice`: for Bluetooth/USB/NFC/Wi-Fi-peer hardware; the default
- *   mode serves other apps on the SAME device over loopback, no external device.
- * - `shortService`: ~3 min hard limit; a server must run until the user stops it.
- * - `mediaProcessing` / others: semantically unrelated.
- * Serving an on-device model to other local apps is not covered by any
- * dedicated type, which is exactly what `specialUse` exists for; the Play
- * Console declaration should reuse the manifest subtype text. The service is
- * only ever started from a user tap in Settings (foreground), stops on the
- * notification's Stop action, and is never restarted by the system
- * (START_NOT_STICKY).
+ * Foreground service type — `dataSync` (API 34+), matching the app's existing
+ * foreground service permission (`FOREGROUND_SERVICE_DATA_SYNC`) for bounded
+ * local request/response transfers. The service is only ever started from a
+ * user tap in Settings (foreground), stops on the notification's Stop action,
+ * and is never restarted by the system (START_NOT_STICKY).
  */
 @AndroidEntryPoint
 class LocalApiService : Service() {
@@ -89,7 +80,7 @@ class LocalApiService : Service() {
 
     private fun enterForeground(notification: Notification): Boolean = try {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }

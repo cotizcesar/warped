@@ -48,6 +48,27 @@ cd warped
 
 Release signing reads `local.properties` (gitignored). CI injects it from GitHub Secrets and uploads to Google Play.
 
+### Native C++ libraries (`llama.cpp` + `stable-diffusion.cpp`)
+
+By default, Gradle downloads a **SHA-256 verified prebuilt archive** of the 22 native `.so` libraries (`arm64-v8a` + `x86_64`, NDK `27.2.12479018`, 16 KB page-aligned) from GitHub Releases via `scripts/fetch_native_libs.sh` into `app/build/prebuilt-jniLibs/`. This keeps local and CI builds around **3–4 minutes** instead of recompiling C++ for ~30 minutes.
+
+When you modify `app/src/main/cpp/*` or update `llama.cpp` / `stable-diffusion.cpp`:
+
+```bash
+# 1. Fetch pinned C++ sources into third_party/
+bash scripts/fetch_third_party.sh
+
+# 2. Build locally from C++ source (opt-in flag)
+./gradlew :app:assembleDebug -Pwarped.buildNativeFromSource=true
+
+# 3. Package & verify 16 KB alignment of all 22 stripped Release .so libs
+bash scripts/package_native_libs.sh native-vX.Y.Z
+
+# 4. Upload to GitHub Releases and update NATIVE_TAG + NATIVE_SHA256 in scripts/fetch_native_libs.sh
+gh release create native-vX.Y.Z build/native-dist/warped-native-libs-native-vX.Y.Z.tar.gz \
+  --title "Warped Native Libraries (native-vX.Y.Z)" --prerelease
+```
+
 | Property | Meaning |
 |---|---|
 | `RELEASE_STORE_FILE` | Path to `warped-release.jks` (PKCS12; key password = store password) |

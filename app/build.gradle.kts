@@ -22,6 +22,9 @@ android {
     val versionCode = baseVersionCode * 1000 + ciBuildNumber // e.g. 10701001
     val versionName = "$versionMajor.$versionMinor.$versionPatch"
 
+    val buildNativeFromSource =
+        (project.findProperty("warped.buildNativeFromSource") as String?)?.toBoolean() ?: false
+
     defaultConfig {
         applicationId = "com.warped.app"
         minSdk = 28
@@ -47,20 +50,30 @@ android {
             abiFilters += listOf("arm64-v8a", "x86_64")
         }
 
-        externalNativeBuild {
-            cmake {
-                arguments += listOf(
-                    "-DCMAKE_BUILD_TYPE=Release",
-                    "-DANDROID_STL=c++_shared",
-                )
+        if (buildNativeFromSource) {
+            externalNativeBuild {
+                cmake {
+                    arguments += listOf(
+                        "-DCMAKE_BUILD_TYPE=Release",
+                        "-DANDROID_STL=c++_shared",
+                    )
+                }
             }
         }
     }
 
-    externalNativeBuild {
-        cmake {
-            path = file("src/main/cpp/CMakeLists.txt")
-            version = "3.22.1"
+    if (buildNativeFromSource) {
+        externalNativeBuild {
+            cmake {
+                path = file("src/main/cpp/CMakeLists.txt")
+                version = "3.22.1"
+            }
+        }
+    } else {
+        sourceSets {
+            getByName("main") {
+                jniLibs.directories.add("build/prebuilt-jniLibs")
+            }
         }
     }
 
@@ -355,6 +368,24 @@ androidComponents {
 
 ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
+}
+
+val buildNativeFromSourceFlag =
+    (project.findProperty("warped.buildNativeFromSource") as String?)?.toBoolean() ?: false
+
+val fetchPrebuiltNativeLibs = tasks.register<Exec>("fetchPrebuiltNativeLibs") {
+    description = "Downloads and SHA-256 verifies prebuilt llama.cpp + stable-diffusion.cpp .so libraries."
+    group = "build"
+    commandLine("bash", "./scripts/fetch_native_libs.sh")
+    workingDir = rootProject.projectDir
+    standardOutput = System.out
+    errorOutput = System.out
+}
+
+if (!buildNativeFromSourceFlag) {
+    tasks.named("preBuild") {
+        dependsOn(fetchPrebuiltNativeLibs)
+    }
 }
 
 tasks.register<Exec>("auditDependencies") {
